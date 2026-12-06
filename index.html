@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VULCAN '26 — The Future Is Built By Innovators</title>
+  <meta
+    name="description"
+    content="VULCAN '26: A cinematic, vintage-newspaper inspired technical symposium. Discover technology, challenge conventional thinking, and turn ideas into reality."
+  />
+
+  <!-- Condensed Cinematic Display + Editorial Serif Accent + Clean Sans + Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Antonio:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,700;1,600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="intro-active">
+  <!-- Subtle Global Film Grain Overlay -->
+  <div class="film-grain" aria-hidden="true"></div>
+  <div class="scroll-progress-track" aria-hidden="true">
+    <div class="scroll-progress-bar" id="scroll-progress-bar"></div>
+  </div>
+  <div class="cursor-ring" id="cursor-ring" aria-hidden="true"></div>
+
+  <!-- =================================================================== -->
+  <!-- 5-SCENE CINEMATIC MOVIE TITLE INTRO SEQUENCE (#cine-intro)          -->
+  <!-- =================================================================== -->
+  <section class="cine-intro" id="cine-intro" aria-label="Cinematic Event Introduction">
+    <div class="cine-vignette" aria-hidden="true"></div>
+    <div class="cine-scratches" aria-hidden="true"></div>
+
+    <!-- Top Cinematic HUD -->
+    <div class="cine-hud">
+      <span class="cine-reel-code" id="cine-scene-indicator">SCENE 01 / 05 // DARK OPENING</span>
+      <button type="button" class="cine-skip-btn" id="btn-skip-intro">
+        <span>SKIP INTRO</span>
+        <span class="cine-skip-key">ESC</span>
+      </button>
+    </div>
+
+    <!-- Scene 1: Dark Opening (Grain, Rectilinear Blueprint Grid, Scanline) -->
+    <div class="cine-scene cine-scene-1" data-scene="1">
+      <div class="cine-scanline" aria-hidden="true"></div>
+      <svg class="cine-blueprint" viewBox="0 0 800 500" fill="none" aria-hidden="true">
+        <rect x="140" y="70" width="520" height="360" stroke="rgba(242,240,233,0.14)" stroke-width="1" stroke-dasharray="8 8" />
+        <rect x="230" y="125" width="340" height="250" stroke="rgba(242,240,233,0.22)" stroke-width="1.2" />
+        <rect x="295" y="165" width="210" height="170" stroke="rgba(242,240,233,0.1)" stroke-width="1" />
+        <line x1="90" y1="250" x2="710" y2="250" stroke="rgba(242,240,233,0.12)" stroke-width="1" />
+        <line x1="400" y1="30" x2="400" y2="470" stroke="rgba(242,240,233,0.12)" stroke-width="1" />
+        <path d="M140 95V70H165M635 70H660V95M140 405V430H165M635 430H660V405" stroke="rgba(242,240,233,0.45)" stroke-width="1.8" />
+      </svg>
+      <div class="cine-s1-caption">
+        <span class="cine-mono-tag">ARCHIVE REEL IV // INITIALIZING BROADSHEET</span>
+      </div>
+    </div>
+
+    <!-- Scene 2: Vintage Newspaper Collage Reveal + Diagonal Moving Masks -->
+    <div class="cine-scene cine-scene-2" data-scene="2">
+      <div class="newspaper-collage" aria-hidden="true">
+        <div class="paper-sheet sheet-a">
+          <div class="paper-masthead">THE ENGINEERING CHRONICLE · EDITION IV</div>
+          <div class="paper-cols">
+            <p>AUTONOMOUS SYSTEMS FORGED IN SILICON AND DETERMINISTIC CODE. HARDWARE PROTOTYPES TESTED UNDER EXTREME LOAD.</p>
+            <p>CIRCUIT TOPOLOGIES · EDGE TELEMETRY · ALGORITHMIC BATTLES · LIVE PROTOTYPING MARATHON.</p>
+          </div>
+        </div>
+        <div class="paper-sheet sheet-b">
+          <div class="paper-masthead">TECHNICAL DISPATCH // ARCHIVE 2026</div>
+          <svg class="paper-sketch" viewBox="0 0 240 140" fill="none">
+            <rect x="20" y="20" width="90" height="90" stroke="#080808" stroke-width="2" />
+            <circle cx="65" cy="65" r="24" stroke="#8F1717" stroke-width="2" />
+            <path d="M130 35H220M130 60H205M130 85H220M130 110H190" stroke="#080808" stroke-width="2" />
+          </svg>
+        </div>
+        <div class="paper-sheet sheet-c">
+          <div class="paper-stamp">APPROVED // FORGE IV</div>
+        </div>
+      </div>
+      <div class="diagonal-slash slash-1" aria-hidden="true"></div>
+      <div class="diagonal-slash slash-2" aria-hidden="true"></div>
+      <div class="cine-s2-title">
+        <span class="cine-red-label">DOCUMENT 04 // CHRONICLE</span>
+        <h2>THE ARCHIVE OPENS</h2>
+      </div>
+    </div>
+
+    <!-- Scene 3: Main Event Title Reveal with Diagonal Mask -->
+    <div class="cine-scene cine-scene-3" data-scene="3">
+      <div class="cine-flash-bar" aria-hidden="true"></div>
+      <div class="cine-s3-wrap">
+        <span class="cine-presents" id="cine-presents">PRESENTS</span>
+        <h1 class="cine-main-title" id="cine-s3-title">VULCAN '26</h1>
+        <p class="cine-main-tagline" id="cine-s3-tagline">WHERE INNOVATION MEETS THE FUTURE</p>
+      </div>
+    </div>
+
+    <!-- Scene 4: Event Identity Sequence (5 Rapid Cinematic Title Cards) -->
+    <div class="cine-scene cine-scene-4" data-scene="4">
+      <div class="cine-identity-stage" id="cine-identity-stage"></div>
+    </div>
+
+    <!-- Scene 5: Final Dominant Event Introduction -> Wipes Into Site -->
+    <div class="cine-scene cine-scene-5" data-scene="5">
+      <div class="newspaper-collage collage-subtle" aria-hidden="true">
+        <div class="paper-sheet sheet-a">
+          <div class="paper-masthead">VULCAN SYMPOSIUM · SPECIAL EDITION</div>
+        </div>
+      </div>
+      <div class="cine-s5-card">
+        <span class="cine-s5-org" id="cine-s5-org">IEEE STUDENT BRANCH</span>
+        <h2 class="cine-s5-title" id="cine-s5-title">VULCAN '26</h2>
+        <div class="cine-s5-meta">
+          <span class="cine-red-pill" id="cine-s5-date">DEC 11–12, 2026</span>
+          <span class="cine-s5-tagline" id="cine-s5-tagline">WHERE INNOVATION MEETS THE FUTURE</span>
+        </div>
+      </div>
+      <div class="cine-shutter-wipe" aria-hidden="true"></div>
+    </div>
+
+    <!-- Bottom Progress Bar -->
+    <div class="cine-timeline-bar" aria-hidden="true">
+      <div class="cine-timeline-fill" id="cine-timeline-fill"></div>
+    </div>
+  </section>
+
+  <!-- =================================================================== -->
+  <!-- STICKY EDITORIAL NAVIGATION BAR                                     -->
+  <!-- =================================================================== -->
+  <header class="navbar" id="navbar">
+    <div class="nav-shell">
+      <a href="#home" class="brand" aria-label="Event Home">
+        <span class="brand-logo" id="nav-logo-letter">V</span>
+        <span class="brand-meta">
+          <span class="brand-code" id="nav-brand-code">IEEE</span>
+          <span class="brand-name" id="nav-event-name">VULCAN '26</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#home" class="nav-link active" data-section="home">Home</a>
+        <a href="#about" class="nav-link" data-section="about">About</a>
+        <a href="#events" class="nav-link" data-section="events">Events</a>
+        <a href="#schedule" class="nav-link" data-section="schedule">Schedule</a>
+        <a href="#videos" class="nav-link" data-section="videos">Videos</a>
+        <a href="#contact" class="nav-link" data-section="contact">Contact</a>
+      </nav>
+
+      <div class="nav-right">
+        <a href="#register" class="nav-cta magnetic" data-magnetic>Register Now</a>
+        <button
+          type="button"
+          class="menu-toggle"
+          id="menu-toggle"
+          aria-label="Open menu"
+          aria-expanded="false"
+          aria-controls="mobile-menu"
+        >
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-menu" id="mobile-menu" hidden>
+      <nav class="mobile-nav-links" aria-label="Mobile navigation">
+        <a href="#home" class="mobile-nav-link active" data-section="home">Home</a>
+        <a href="#about" class="mobile-nav-link" data-section="about">About</a>
+        <a href="#events" class="mobile-nav-link" data-section="events">Events</a>
+        <a href="#schedule" class="mobile-nav-link" data-section="schedule">Schedule</a>
+        <a href="#videos" class="mobile-nav-link" data-section="videos">Videos</a>
+        <a href="#contact" class="mobile-nav-link" data-section="contact">Contact</a>
+        <a href="#register" class="mobile-nav-cta">Register Now</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page-wrapper">
+    <!-- ================================================================= -->
+    <!-- MAIN HERO SECTION (#home)                                         -->
+    <!-- ================================================================= -->
+    <section id="home" class="editorial-section hero-broadsheet" aria-labelledby="hero-headline">
+      <div class="hero-art-layer" aria-hidden="true">
+        <canvas class="hero-constellation" id="hero-constellation"></canvas>
+        <div class="broadsheet-grid-bg"></div>
+        <div class="hero-diagonal-cut"></div>
+
+        <!-- Vintage Newspaper Fragment Backdrop -->
+        <div class="hero-news-fragment">
+          <div class="news-kicker">ARCHIVE PRESS · EDITION IV</div>
+          <div class="news-lines">
+            <span>HARDWARE · AI · ALGORITHMS</span>
+            <span>BUILT FOR THOSE WHO SHIP</span>
+          </div>
+        </div>
+
+        <!-- Technical Artwork -->
+        <div class="hero-illus illus-processor" data-parallax="-0.04">
+          <svg viewBox="0 0 200 200" fill="none">
+            <rect x="44" y="44" width="112" height="112" rx="10" fill="#F2F0E9" stroke="#080808" stroke-width="3" />
+            <rect x="64" y="64" width="72" height="72" rx="4" fill="#080808" />
+            <rect x="82" y="82" width="36" height="36" stroke="#8F1717" stroke-width="2.5" />
+            <circle cx="100" cy="100" r="6" fill="#F2F0E9" />
+            <path d="M70 24V44M90 24V44M110 24V44M130 24V44" stroke="#080808" stroke-width="3" />
+            <path d="M70 156V176M90 156V176M110 156V176M130 156V176" stroke="#080808" stroke-width="3" />
+            <path d="M24 70H44M24 90H44M24 110H44M24 130H44" stroke="#080808" stroke-width="3" />
+            <path d="M156 70H176M156 90H176M156 110H176M156 130H176" stroke="#080808" stroke-width="3" />
+          </svg>
+        </div>
+      </div>
+
+      <div class="hero-artifacts-field" id="hero-artifacts-field" aria-hidden="true"></div>
+
+      <div class="hero-top-bar">
+        <span class="press-tag" id="hero-kicker">EDITION IV // CINEMATIC TECHNICAL CONVERGENCE</span>
+        <div class="hero-top-right">
+          <button type="button" class="artifact-shuffle-btn" id="btn-shuffle-artifacts" title="Shuffle landing artifacts">
+            <span aria-hidden="true">✦</span>
+            <span>Shuffle Artifacts</span>
+          </button>
+          <span class="press-tag press-tag-red" id="hero-dates">DEC 11–12, 2026</span>
+        </div>
+      </div>
+
+      <div class="hero-editorial-grid">
+        <div class="hero-main-col">
+          <p class="hero-subline reveal-text" id="hero-event-sub">VULCAN '26 · WHERE INNOVATION MEETS THE FUTURE</p>
+          <h1 class="hero-headline reveal-text" id="hero-headline">
+            THE FUTURE IS BUILT BY INNOVATORS.
+          </h1>
+          <p class="hero-description reveal" id="hero-description">
+            Discover technology, challenge conventional thinking, connect with innovators, and turn your ideas into reality.
+          </p>
+          <div class="hero-actions reveal">
+            <a href="#events" class="btn btn-red magnetic" data-magnetic id="hero-primary-cta">
+              <span id="hero-primary-label">EXPLORE EVENTS</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+            <a href="#register" class="btn btn-black magnetic" data-magnetic id="hero-secondary-cta">
+              <span id="hero-secondary-label">REGISTER NOW</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Countdown + Venue Strip -->
+      <div class="hero-bottom-ledger">
+        <div class="ledger-cell">
+          <span class="ledger-label">VENUE</span>
+          <strong class="ledger-val" id="hero-location">Central Tech Auditorium</strong>
+        </div>
+        <div class="ledger-cell ledger-countdown" role="timer" aria-live="polite">
+          <span class="ledger-label" id="countdown-date-display">DEC 11, 2026 · 09:00 IST</span>
+          <div class="mini-timer">
+            <span><strong id="cd-days">00</strong>D</span>
+            <span>:</span>
+            <span><strong id="cd-hours">00</strong>H</span>
+            <span>:</span>
+            <span><strong id="cd-minutes">00</strong>M</span>
+            <span>:</span>
+            <span><strong id="cd-seconds">00</strong>S</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- ABOUT THE EVENT (#about)                                          -->
+    <!-- ================================================================= -->
+    <section id="about" class="editorial-section about-broadsheet" aria-labelledby="about-heading">
+      <div class="diagonal-divider" aria-hidden="true"></div>
+      <div class="section-intro-split reveal">
+        <div>
+          <span class="eyebrow eyebrow-red" id="about-eyebrow">01 // MANIFESTO</span>
+          <h2 class="display-heading reveal-text" id="about-heading">MORE THAN JUST AN EVENT.</h2>
+        </div>
+        <div class="about-copy-stack">
+          <p class="editorial-lead" id="about-lead"></p>
+          <p class="editorial-sub" id="about-vision"></p>
+        </div>
+      </div>
+
+      <div class="newspaper-columns" id="about-highlights"></div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- TECHNICAL EVENTS SHOWCASE (#events)                               -->
+    <!-- ================================================================= -->
+    <section id="events" class="editorial-section events-broadsheet" aria-labelledby="events-heading">
+      <div class="section-header-bar reveal">
+        <div>
+          <span class="eyebrow eyebrow-red">02 // ARENA CHRONICLE</span>
+          <h2 class="display-heading reveal-text" id="events-heading">TECHNICAL EVENTS</h2>
+        </div>
+      </div>
+
+      <div class="events-cinematic-grid" id="events-list"></div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- EVENT SCHEDULE (#schedule)                                        -->
+    <!-- ================================================================= -->
+    <section id="schedule" class="editorial-section schedule-dark" aria-labelledby="schedule-heading">
+      <div class="section-header-bar section-header-dark reveal">
+        <div>
+          <span class="eyebrow eyebrow-red">03 // CHRONOLOGY</span>
+          <h2 class="display-heading display-heading-light reveal-text" id="schedule-heading">EVENT SCHEDULE</h2>
+        </div>
+        <div class="schedule-filters" id="schedule-day-filters"></div>
+      </div>
+
+      <div class="timeline-shell">
+        <div class="timeline-axis" aria-hidden="true">
+          <div class="timeline-progress" id="timeline-progress"></div>
+        </div>
+        <ol class="timeline-rows" id="schedule-timeline"></ol>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- EVENT VIDEO ARCHIVE & INTERACTIVE PLAYER (#videos)                -->
+    <!-- ================================================================= -->
+    <section id="videos" class="editorial-section video-broadsheet" aria-labelledby="video-heading">
+      <div class="section-header-bar reveal">
+        <div>
+          <span class="eyebrow eyebrow-red" id="video-eyebrow">04 // FILM ARCHIVE</span>
+          <h2 class="display-heading reveal-text" id="video-heading">EVENT REEL &amp; HIGHLIGHTS</h2>
+        </div>
+        <p class="header-aside" id="video-description">
+          Click the player to start or pause, drag the timestamp scrubber, or jump to any chapter below.
+        </p>
+      </div>
+
+      <div class="cinema-deck reveal">
+        <div class="cinema-meta-bar">
+          <strong class="cinema-title" id="video-title">VULCAN '26 — Official Symposium Film</strong>
+          <span class="cinema-badge" id="video-source-badge">INTERACTIVE REEL</span>
+        </div>
+
+        <div class="cinema-stage-shell" id="video-stage-shell">
+          <div class="cinema-stage ratio-16-9" id="video-stage" tabindex="0" aria-label="Event video player">
+            <!-- Populated dynamically with <video>, YouTube/Vimeo iframe, or interactive preview canvas -->
+          </div>
+        </div>
+
+        <div class="cinema-controls" id="video-controls">
+          <button type="button" class="ctrl-btn ctrl-play" id="video-play-btn" aria-label="Play or pause video">
+            PLAY
+          </button>
+
+          <span class="ctrl-time" id="video-time-display">00:00 / 00:30</span>
+
+          <div class="scrubber-wrap">
+            <input
+              type="range"
+              id="video-scrubber"
+              class="video-scrubber"
+              min="0"
+              max="1000"
+              value="0"
+              aria-label="Seek video timestamp"
+            />
+          </div>
+
+          <div class="ctrl-right-group">
+            <button type="button" class="ctrl-btn" id="video-speed-btn" aria-label="Playback speed">1x</button>
+            <button type="button" class="ctrl-btn" id="video-mute-btn" aria-label="Toggle mute">MUTE</button>
+            <button type="button" class="ctrl-btn" id="video-fs-btn" aria-label="Toggle fullscreen">FULL</button>
+          </div>
+        </div>
+
+        <div class="cinema-chapters" id="video-chapters" aria-label="Video timestamp chapters"></div>
+      </div>
+    </section>
+
+    <!-- Optional Dynamic Sponsors Section (Shown automatically if populated in Admin) -->
+    <section id="sponsors" class="editorial-section sponsors-broadsheet" aria-labelledby="sponsors-heading" hidden>
+      <div class="section-header-bar reveal">
+        <div>
+          <span class="eyebrow eyebrow-red">04 // PATRONS</span>
+          <h2 class="display-heading reveal-text" id="sponsors-heading">SPONSORS &amp; PARTNERS</h2>
+        </div>
+      </div>
+      <div class="sponsors-grid" id="sponsors-grid"></div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- REGISTRATION SECTION (#register)                                  -->
+    <!-- ================================================================= -->
+    <section id="register" class="editorial-section register-dark" aria-labelledby="register-heading">
+      <div class="register-grid">
+        <div class="register-copy reveal">
+          <span class="eyebrow eyebrow-red">04 // REGISTRATION</span>
+          <h2 class="display-heading display-heading-light reveal-text" id="register-heading">
+            CLAIM YOUR ARENA PASS.
+          </h2>
+          <p class="register-lead">
+            Submit your participant credentials below. Confirmed entries are transmitted directly to the organizing committee with an instant pass ID.
+          </p>
+        </div>
+
+        <div class="register-form-wrap reveal">
+          <form id="enrollment-form" class="enroll-form" novalidate>
+            <div class="form-row-2">
+              <div class="field">
+                <label for="enr-fullname">Full Name *</label>
+                <input type="text" id="enr-fullname" name="fullName" placeholder="e.g. Aarav Sharma" required />
+                <span class="field-error" id="err-fullName"></span>
+              </div>
+              <div class="field">
+                <label for="enr-email">Email Address *</label>
+                <input type="email" id="enr-email" name="email" placeholder="aarav@college.edu" required />
+                <span class="field-error" id="err-email"></span>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field">
+                <label for="enr-phone">Phone Number *</label>
+                <input type="tel" id="enr-phone" name="phone" placeholder="+91 98765 43210" required />
+                <span class="field-error" id="err-phone"></span>
+              </div>
+              <div class="field">
+                <label for="enr-department">Department *</label>
+                <input type="text" id="enr-department" name="department" placeholder="Computer Science" required />
+                <span class="field-error" id="err-department"></span>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field">
+                <label for="enr-year">Year *</label>
+                <select id="enr-year" name="year" required>
+                  <option value="">Select year</option>
+                  <option value="1st Year">1st Year</option>
+                  <option value="2nd Year">2nd Year</option>
+                  <option value="3rd Year">3rd Year</option>
+                  <option value="4th Year">4th Year</option>
+                  <option value="Postgraduate">Postgraduate</option>
+                </select>
+                <span class="field-error" id="err-year"></span>
+              </div>
+              <div class="field">
+                <label for="enr-event">Selected Event *</label>
+                <select id="enr-event" name="eventId" required></select>
+                <span class="field-error" id="err-eventId"></span>
+              </div>
+            </div>
+
+            <div class="form-row-2" id="enr-team-row">
+              <div class="field">
+                <label for="enr-team">Team Name *</label>
+                <input type="text" id="enr-team" name="teamName" placeholder="e.g. IronForge" required />
+                <span class="field-error" id="err-teamName"></span>
+              </div>
+              <div class="field" id="enr-members-field">
+                <label for="enr-members">Team Size *</label>
+                <select id="enr-members" name="teamMembers" required>
+                  <option value="">Select size</option>
+                  <option value="1">1 Member (Solo)</option>
+                  <option value="2">2 Members</option>
+                  <option value="3">3 Members</option>
+                  <option value="4">4 Members</option>
+                </select>
+                <span class="field-error" id="err-teamMembers"></span>
+              </div>
+            </div>
+
+            <div class="team-fixed-note" id="team-fixed-note" hidden></div>
+
+            <div class="team-members-wrap" id="team-members-wrap" hidden>
+              <div class="team-members-head">
+                <span class="ledger-label">ADDITIONAL TEAM MEMBERS DETAILS *</span>
+                <span class="team-members-sub" id="team-members-sub">Enter details for the remaining team member(s).</span>
+              </div>
+              <div id="team-members-fields" class="team-members-grid"></div>
+            </div>
+
+            <div class="form-banner-error" id="enroll-server-error" hidden></div>
+
+            <button type="submit" class="btn btn-red btn-submit magnetic" id="enroll-submit-btn" data-magnetic>
+              <span>Complete Registration</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </form>
+
+          <div class="enroll-confirmation" id="enroll-confirmation" hidden></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Minimal Cinematic Footer (#contact) -->
+  <footer id="contact" class="site-footer">
+    <div class="footer-container">
+      <div class="footer-top">
+        <div>
+          <div class="footer-logo-row">
+            <span class="brand-logo brand-logo-red" id="footer-logo-letter">V</span>
+            <span class="footer-event-title" id="footer-event-name">VULCAN '26</span>
+          </div>
+          <p class="footer-desc" id="footer-desc"></p>
+          <p class="footer-org" id="footer-org"></p>
+        </div>
+
+        <div>
+          <span class="footer-col-label">NAVIGATION</span>
+          <ul class="footer-nav-list">
+            <li><a href="#home">Home</a></li>
+            <li><a href="#about">About</a></li>
+            <li><a href="#events">Events</a></li>
+            <li><a href="#schedule">Schedule</a></li>
+            <li><a href="#videos">Videos</a></li>
+            <li><a href="#register">Register</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <span class="footer-col-label">CONTACT &amp; CHANNELS</span>
+          <a href="mailto:contact@vulcan26.org" class="footer-email" id="footer-email">
+            contact@vulcan26.org
+          </a>
+          <div class="footer-socials" id="footer-socials"></div>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-copy" id="footer-copy"></p>
+        <a href="#home" class="footer-top-link">BACK TO TOP ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Event Detail Modal -->
+  <div
+    class="modal-backdrop"
+    id="event-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modal-event-title"
+    hidden
+  >
+    <div class="modal-card">
+      <div class="modal-top">
+        <span class="modal-num" id="modal-event-num">01</span>
+        <button type="button" class="modal-close" id="modal-close-btn" aria-label="Close event details">
+          ✕
+        </button>
+      </div>
+      <div class="modal-body" id="modal-event-body"></div>
+    </div>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="qr.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1220 @@
+#!/usr/bin/env ruby
+# =============================================================================
+# VULCAN '26 — HARDENED HTTP SERVER & ZERO-TRUST ENROLLMENT API
+# =============================================================================
+
+require "webrick"
+require "json"
+require "securerandom"
+require "openssl"
+require "time"
+require "uri"
+require "fileutils"
+
+ROOT_DIR = File.expand_path(__dir__)
+DATA_FILE = File.join(ROOT_DIR, "enrollments.json")
+LINKS_FILE = File.join(ROOT_DIR, "links.json")
+CONFIG_FILE = File.join(ROOT_DIR, "site-config.json")
+SECRET_FILE = File.join(ROOT_DIR, ".pass-secret")
+VIDEOS_DIR = File.join(ROOT_DIR, "videos")
+PORT = Integer(ENV.fetch("PORT", "8080"))
+ADMIN_PASSCODE = ENV.fetch("ADMIN_PASSCODE", "VULCAN-ADMIN-2026")
+PASS_TTL_SECONDS = 10 * 24 * 60 * 60 # 10-day ticket validity
+
+# Resource & Security Bounds
+MAX_JSON_BODY_BYTES = 16 * 1024 # 16 KB hard limit for public/auth API JSON payloads
+MAX_CONFIG_BODY_BYTES = 128 * 1024 # 128 KB hard limit for admin CMS config
+MAX_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024 # 50 MB hard cap for video uploads
+MAX_CONCURRENT_REQUESTS = 64
+MAX_STORED_ENROLLMENTS = 5000
+SESSION_TTL_SECONDS = 3600 # 1 hour
+MAX_ACTIVE_SESSIONS = 50
+RATE_BUCKET_MAX_KEYS = 2000
+
+ALLOWED_ORIGINS = [
+  "http://localhost:#{PORT}",
+  "http://127.0.0.1:#{PORT}",
+  "http://[::1]:#{PORT}"
+].freeze
+
+ALLOWED_HOSTS = [
+  "localhost:#{PORT}",
+  "127.0.0.1:#{PORT}",
+  "[::1]:#{PORT}"
+].freeze
+
+PUBLIC_STATIC_FILES = {
+  "/" => { file: "index.html", type: "text/html; charset=utf-8" },
+  "/index.html" => { file: "index.html", type: "text/html; charset=utf-8" },
+  "/styles.css" => { file: "styles.css", type: "text/css; charset=utf-8" },
+  "/data.js" => { file: "data.js", type: "application/javascript; charset=utf-8" },
+  "/qr.js" => { file: "qr.js", type: "application/javascript; charset=utf-8" },
+  "/app.js" => { file: "app.js", type: "application/javascript; charset=utf-8" },
+  "/admin" => { file: "admin.html", type: "text/html; charset=utf-8" },
+  "/admin.html" => { file: "admin.html", type: "text/html; charset=utf-8" },
+  "/admin.css" => { file: "admin.css", type: "text/css; charset=utf-8" },
+  "/admin.js" => { file: "admin.js", type: "application/javascript; charset=utf-8" }
+}.freeze
+
+EVENT_ALLOWLIST = {
+  "hackathon" => "Hackathon",
+  "robotics" => "Robotics",
+  "artificial-intelligence" => "Artificial Intelligence",
+  "web-development" => "Web Development",
+  "coding-competition" => "Coding Competition",
+  "circuit-design" => "Circuit Design",
+  "technical-quiz" => "Technical Quiz",
+  "project-exhibition" => "Project Exhibition"
+}.freeze
+
+EVENT_DEFAULT_TEAM_BOUNDS = {
+  "hackathon" => [2, 4],
+  "robotics" => [2, 4],
+  "artificial-intelligence" => [1, 3],
+  "web-development" => [1, 2],
+  "coding-competition" => [1, 2],
+  "circuit-design" => [1, 2],
+  "technical-quiz" => [2, 2],
+  "project-exhibition" => [1, 4]
+}.freeze
+
+YEAR_ALLOWLIST = [
+  "1st Year",
+  "2nd Year",
+  "3rd Year",
+  "4th Year",
+  "Postgraduate"
+].freeze
+
+STATUS_ALLOWLIST = ["Enrolled", "Approved", "Checked In"].freeze
+
+DEFAULT_LINKS = {
+  "contactEmail" => "contact@vulcan26.org",
+  "linkedin" => "https://linkedin.com",
+  "instagram" => "https://instagram.com",
+  "github" => "https://github.com",
+  "x" => "https://x.com"
+}.freeze
+
+STORE_MUTEX = Mutex.new
+LINKS_MUTEX = Mutex.new
+CONFIG_MUTEX = Mutex.new
+RATE_MUTEX = Mutex.new
+SESSION_MUTEX = Mutex.new
+CONCURRENCY_MUTEX = Mutex.new
+
+ACTIVE_SESSIONS = {} # token => { csrf: String, expires_at: Integer }
+RATE_BUCKETS = {}    # key => [timestamps]
+$active_requests = 0
+
+# -----------------------------------------------------------------------------
+# Structured Redacted JSON Logging
+# -----------------------------------------------------------------------------
+REDACTED_KEYS = %w[passcode password token authorization cookie secret api_key].freeze
+
+def redact_hash(obj)
+  return obj unless obj.is_a?(Hash)
+
+  obj.each_with_object({}) do |(k, v), acc|
+    acc[k] = REDACTED_KEYS.include?(k.to_s.downcase) ? "[REDACTED]" : v
+  end
+end
+
+def log_event(level, event, meta = {})
+  entry = {
+    ts: Time.now.utc.iso8601,
+    level: level,
+    event: event
+  }.merge(redact_hash(meta))
+  $stdout.puts(JSON.generate(entry))
+  $stdout.flush
+rescue StandardError
+  # Logging must never crash a request thread
+end
+
+# -----------------------------------------------------------------------------
+# 10-Day Cryptographic Arena Pass Signing (HMAC-SHA256)
+# -----------------------------------------------------------------------------
+def load_or_create_pass_secret
+  env_secret = ENV["PASS_SIGNING_SECRET"].to_s.strip
+  return env_secret unless env_secret.empty?
+
+  if File.exist?(SECRET_FILE)
+    existing = File.read(SECRET_FILE, encoding: "UTF-8").strip
+    return existing unless existing.empty?
+  end
+
+  generated = SecureRandom.hex(32)
+  File.open(SECRET_FILE, "w", 0o600, encoding: "UTF-8") { |f| f.write(generated) }
+  generated
+end
+
+PASS_SIGNING_SECRET = load_or_create_pass_secret
+
+def compute_pass_hmac(enrollment_id, exp_unix)
+  OpenSSL::HMAC.hexdigest("SHA256", PASS_SIGNING_SECRET, "#{enrollment_id}|#{exp_unix}")[0, 24]
+end
+
+def build_qr_token(enrollment_id, exp_unix)
+  sig = compute_pass_hmac(enrollment_id, exp_unix)
+  "VULCAN26|#{enrollment_id}|#{exp_unix}|#{sig}"
+end
+
+# -----------------------------------------------------------------------------
+# Security Helpers: Constant-Time Compare, Sanitization, Headers & CORS
+# -----------------------------------------------------------------------------
+def constant_time_equal?(a, b)
+  return false unless a.is_a?(String) && b.is_a?(String)
+
+  a_bytes = a.b
+  b_bytes = b.b
+  return false unless a_bytes.bytesize == b_bytes.bytesize && a_bytes.bytesize > 0
+
+  OpenSSL.fixed_length_secure_compare(a_bytes, b_bytes)
+rescue StandardError
+  diff = 0
+  a_bytes.bytes.zip(b_bytes.bytes) { |x, y| diff |= (x ^ y) }
+  diff.zero?
+end
+
+def sanitize_text(val, max_len)
+  return nil unless val.is_a?(String)
+
+  cleaned = val.encode("UTF-8", invalid: :replace, undef: :replace, replace: "")
+  # Strip ASCII control chars & zero-width chars
+  cleaned = cleaned.gsub(/[\x00-\x1F\x7F]/, "").strip
+  return nil if cleaned.empty? || cleaned.length > max_len
+
+  cleaned
+end
+
+def apply_security_headers(res, is_html: false, allow_camera: false)
+  res["Server"] = "edge"
+  res["X-Content-Type-Options"] = "nosniff"
+  res["X-Frame-Options"] = "DENY"
+  res["Referrer-Policy"] = "no-referrer"
+  res["Permissions-Policy"] = allow_camera ? "camera=(self), microphone=(), geolocation=()" : "camera=(), microphone=(), geolocation=()"
+  res["Cross-Origin-Opener-Policy"] = "same-origin"
+  res["Cross-Origin-Resource-Policy"] = "same-origin"
+  if is_html
+    res["Content-Security-Policy"] = [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data:",
+      "media-src 'self' https: blob:",
+      "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+      "form-action 'self'"
+    ].join("; ")
+  end
+end
+
+def apply_cors_headers(req, res)
+  origin = req["Origin"].to_s.strip
+  return if origin.empty?
+
+  if ALLOWED_ORIGINS.include?(origin)
+    res["Access-Control-Allow-Origin"] = origin
+    res["Access-Control-Allow-Credentials"] = "true"
+    res["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+    res["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token"
+    res["Vary"] = "Origin"
+  end
+end
+
+def valid_origin_and_host?(req)
+  host = req["Host"].to_s.strip.downcase
+  return false unless ALLOWED_HOSTS.include?(host)
+
+  origin = req["Origin"].to_s.strip
+  return true if origin.empty? && req.request_method == "GET"
+
+  # On state-changing methods, if Origin header is present it must be allowlisted
+  return ALLOWED_ORIGINS.include?(origin) unless origin.empty?
+
+  # Allow same-host non-browser CLI/health calls when Host is valid and Origin is absent
+  true
+end
+
+def json_response(req, res, status, payload)
+  res.status = status
+  res["Content-Type"] = "application/json; charset=utf-8"
+  res["Cache-Control"] = "no-store"
+  apply_security_headers(res, is_html: false)
+  apply_cors_headers(req, res)
+  res.body = JSON.generate(payload)
+end
+
+# -----------------------------------------------------------------------------
+# Multi-Tier Sliding-Window Rate Limiter & Concurrency Guard
+# -----------------------------------------------------------------------------
+def client_ip(req)
+  (req.peeraddr[3] || "unknown").to_s
+rescue StandardError
+  "unknown"
+end
+
+def rate_limited?(bucket_key, limit:, window_sec:)
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  cutoff = now - window_sec
+
+  RATE_MUTEX.synchronize do
+    if RATE_BUCKETS.size > RATE_BUCKET_MAX_KEYS
+      RATE_BUCKETS.delete_if { |_k, stamps| stamps.empty? || stamps.last < cutoff }
+      RATE_BUCKETS.shift if RATE_BUCKETS.size > RATE_BUCKET_MAX_KEYS
+    end
+
+    stamps = (RATE_BUCKETS[bucket_key] ||= [])
+    stamps.reject! { |t| t < cutoff }
+    return true if stamps.length >= limit
+
+    stamps << now
+    false
+  end
+end
+
+def with_concurrency_and_errors(req, res)
+  acquired = false
+  CONCURRENCY_MUTEX.synchronize do
+    if $active_requests >= MAX_CONCURRENT_REQUESTS
+      return json_response(req, res, 503, { ok: false, error: "Server busy. Please retry shortly." })
+    end
+    $active_requests += 1
+    acquired = true
+  end
+
+  if req.request_method == "OPTIONS"
+    apply_security_headers(res)
+    apply_cors_headers(req, res)
+    res.status = 204
+    res.body = ""
+    return
+  end
+
+  unless valid_origin_and_host?(req)
+    return json_response(req, res, 403, { ok: false, error: "Forbidden origin or host" })
+  end
+
+  if rate_limited?("global", limit: 600, window_sec: 60)
+    return json_response(req, res, 429, { ok: false, error: "Too many requests globally" })
+  end
+
+  yield
+rescue StandardError => e
+  log_event("error", "unhandled_request_exception", { error_class: e.class.name, path: req.path })
+  json_response(req, res, 500, { ok: false, error: "Internal server error" })
+ensure
+  if acquired
+    CONCURRENCY_MUTEX.synchronize { $active_requests = [$active_requests - 1, 0].max }
+  end
+end
+
+# -----------------------------------------------------------------------------
+# Strict JSON Body Parser (Byte Cap + Object Check + Prototype Key Guard)
+# -----------------------------------------------------------------------------
+FORBIDDEN_KEYS = %w[__proto__ constructor prototype].freeze
+
+def parse_strict_json(req, allowed_keys:, max_bytes: MAX_JSON_BODY_BYTES)
+  content_len = req["Content-Length"].to_i
+  if content_len > max_bytes
+    return [nil, "Payload exceeds #{max_bytes} byte limit", 413]
+  end
+
+  raw = req.body.to_s
+  if raw.bytesize > max_bytes
+    return [nil, "Payload exceeds #{max_bytes} byte limit", 413]
+  end
+
+  return [nil, "Empty request body", 400] if raw.strip.empty?
+
+  parsed = JSON.parse(raw)
+  return [nil, "JSON body must be an object", 400] unless parsed.is_a?(Hash)
+
+  if allowed_keys
+    bad_keys = parsed.keys.select { |k| FORBIDDEN_KEYS.include?(k.to_s) || !allowed_keys.include?(k.to_s) }
+    unless bad_keys.empty?
+      return [nil, "Unexpected or forbidden fields in request", 400]
+    end
+  end
+
+  [parsed, nil, nil]
+rescue JSON::ParserError
+  [nil, "Malformed JSON payload", 400]
+end
+
+# -----------------------------------------------------------------------------
+# Atomic JSON Store Persistence (Mutex + Tempfile + Rename)
+# -----------------------------------------------------------------------------
+def read_json_file(path, fallback)
+  return fallback.dup unless File.exist?(path)
+
+  raw = File.read(path, encoding: "UTF-8")
+  return fallback.dup if raw.strip.empty?
+
+  parsed = JSON.parse(raw)
+  parsed.is_a?(fallback.class) ? parsed : fallback.dup
+rescue JSON::ParserError, StandardError
+  fallback.dup
+end
+
+def atomic_write_json(path, data)
+  tmp = "#{path}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+  File.open(tmp, "w", 0o600, encoding: "UTF-8") do |f|
+    f.write(JSON.pretty_generate(data))
+    f.flush
+    f.fsync
+  end
+  File.rename(tmp, path)
+ensure
+  File.delete(tmp) if tmp && File.exist?(tmp)
+end
+
+def read_enrollments
+  read_json_file(DATA_FILE, [])
+end
+
+def write_enrollments(list)
+  atomic_write_json(DATA_FILE, list)
+end
+
+def read_links
+  stored = read_json_file(LINKS_FILE, {})
+  DEFAULT_LINKS.merge(stored.slice(*DEFAULT_LINKS.keys))
+end
+
+def write_links(links)
+  atomic_write_json(LINKS_FILE, links)
+end
+
+def valid_http_url?(val)
+  return true if val.empty?
+  return false if val.length > 300
+
+  uri = URI.parse(val)
+  %w[http https].include?(uri.scheme&.downcase) && !uri.host.to_s.strip.empty?
+rescue URI::InvalidURIError
+  false
+end
+
+def read_site_config
+  read_json_file(CONFIG_FILE, {})
+end
+
+def write_site_config(cfg)
+  atomic_write_json(CONFIG_FILE, cfg)
+end
+
+def active_event_map
+  cfg = CONFIG_MUTEX.synchronize { read_site_config }
+  items = cfg["events"]
+  if items.is_a?(Array) && !items.empty?
+    map = {}
+    items.each do |ev|
+      next unless ev.is_a?(Hash) && ev["id"].is_a?(String) && ev["title"].is_a?(String)
+
+      map[ev["id"]] = ev["title"]
+    end
+    return map unless map.empty?
+  end
+  EVENT_ALLOWLIST
+end
+
+def event_team_bounds(event_id)
+  cfg = CONFIG_MUTEX.synchronize { read_site_config }
+  items = cfg["events"]
+  if items.is_a?(Array)
+    ev = items.find { |x| x.is_a?(Hash) && x["id"].to_s == event_id }
+    if ev && ev["teamSize"].is_a?(String)
+      nums = ev["teamSize"].scan(/\d+/).map(&:to_i).select { |n| n.between?(1, 10) }
+      return [nums.first, nums.first] if nums.length == 1
+      return [nums.min, nums.max] if nums.length >= 2
+      return [1, 1] if ev["teamSize"].downcase.include?("solo")
+    end
+  end
+  EVENT_DEFAULT_TEAM_BOUNDS[event_id] || [1, 4]
+end
+
+def default_college_name
+  cfg = CONFIG_MUTEX.synchronize { read_site_config }
+  name = cfg.dig("site", "collegeName").to_s.strip
+  name.empty? ? "Host Campus" : name[0, 140]
+end
+
+def sanitize_config_node(node, depth = 0)
+  return nil if depth > 6
+
+  case node
+  when Hash
+    out = {}
+    node.each do |k, v|
+      ks = k.to_s
+      next if FORBIDDEN_KEYS.include?(ks) || ks.length > 64
+
+      out[ks] = sanitize_config_node(v, depth + 1)
+    end
+    out
+  when Array
+    node.first(40).map { |item| sanitize_config_node(item, depth + 1) }
+  when String
+    cleaned = node.encode("UTF-8", invalid: :replace, undef: :replace, replace: "").gsub(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, "")
+    cleaned[0, 1200]
+  when Integer, Float, TrueClass, FalseClass, NilClass
+    node
+  else
+    nil
+  end
+end
+
+# -----------------------------------------------------------------------------
+# Session Management (HttpOnly Cookie + CSRF + TTL + Max Size Cap)
+# -----------------------------------------------------------------------------
+def prune_sessions_locked(now)
+  ACTIVE_SESSIONS.delete_if { |_tok, meta| meta[:expires_at] <= now }
+  while ACTIVE_SESSIONS.size >= MAX_ACTIVE_SESSIONS
+    oldest_key, = ACTIVE_SESSIONS.min_by { |_k, v| v[:expires_at] }
+    break unless oldest_key
+
+    ACTIVE_SESSIONS.delete(oldest_key)
+  end
+end
+
+def create_admin_session
+  token = SecureRandom.hex(32)
+  csrf = SecureRandom.hex(16)
+  now = Time.now.to_i
+  SESSION_MUTEX.synchronize do
+    prune_sessions_locked(now)
+    ACTIVE_SESSIONS[token] = { csrf: csrf, expires_at: now + SESSION_TTL_SECONDS }
+  end
+  [token, csrf]
+end
+
+def extract_session_token(req)
+  cookie_obj = req.cookies.find { |c| c.name == "vulcan_admin_session" }
+  return cookie_obj.value.to_s if cookie_obj && !cookie_obj.value.to_s.empty?
+
+  ""
+end
+
+def authorized_admin?(req, require_csrf: false)
+  token = extract_session_token(req)
+  return false if token.empty?
+
+  now = Time.now.to_i
+  session = SESSION_MUTEX.synchronize do
+    prune_sessions_locked(now)
+    ACTIVE_SESSIONS[token]
+  end
+  return false unless session
+
+  if require_csrf
+    csrf_hdr = req["X-CSRF-Token"].to_s
+    return false unless constant_time_equal?(csrf_hdr, session[:csrf])
+  end
+
+  true
+end
+
+# -----------------------------------------------------------------------------
+# WEBrick Server Setup & Hardened Routes
+# -----------------------------------------------------------------------------
+server = WEBrick::HTTPServer.new(
+  Port: PORT,
+  MaxClients: 64,
+  RequestTimeout: 15,
+  Logger: WEBrick::Log.new($stderr, WEBrick::Log::WARN),
+  AccessLog: []
+)
+
+# Health Liveness Probe
+server.mount_proc "/healthz" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    json_response(req, res, 200, { ok: true, status: "alive" })
+  end
+end
+
+# Readiness Probe (Verifies data directory / file store accessibility)
+server.mount_proc "/readyz" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    ready = File.writable?(ROOT_DIR) && (!File.exist?(DATA_FILE) || File.writable?(DATA_FILE))
+    if ready
+      json_response(req, res, 200, { ok: true, status: "ready" })
+    else
+      json_response(req, res, 503, { ok: false, status: "not_ready" })
+    end
+  end
+end
+
+# Public Student Enrollment Endpoint
+server.mount_proc "/api/enroll" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("enroll:#{ip}", limit: 12, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Too many enrollment attempts. Wait a minute." })
+    end
+
+    allowed_keys = %w[fullName email phone college department year eventId eventTitle teamName teamMembers otherMembers]
+    body, err_msg, err_code = parse_strict_json(req, allowed_keys: allowed_keys)
+    next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+    full_name = sanitize_text(body["fullName"], 100)
+    email = sanitize_text(body["email"], 120)
+    phone = sanitize_text(body["phone"], 24)
+    college = sanitize_text(body["college"], 140) || default_college_name
+    department = sanitize_text(body["department"], 100)
+    year = sanitize_text(body["year"], 30)
+    event_id = sanitize_text(body["eventId"], 40)
+    team_name = sanitize_text(body["teamName"], 80)
+
+    event_map = active_event_map
+    min_team, max_team = event_id ? event_team_bounds(event_id) : [1, 4]
+    raw_tm = sanitize_text(body["teamMembers"], 4)
+    raw_tm = min_team.to_s if (!raw_tm || raw_tm.empty?) && min_team == max_team
+    team_members = raw_tm
+
+    errors = []
+    errors << "fullName" unless full_name && full_name.length >= 2
+    errors << "email" unless email && email.match?(/\A[^@\s]+@[^@\s]+\.[^@\s]+\z/)
+    errors << "phone" unless phone && phone.match?(/\A[+\d\s()-]{7,20}\z/)
+    errors << "department" unless department && department.length >= 2
+    errors << "year" unless year && YEAR_ALLOWLIST.include?(year)
+    errors << "eventId" unless event_id && event_map.key?(event_id)
+    errors << "teamName" unless team_name && team_name.length >= 2
+
+    team_count = team_members.to_i
+    unless team_members && team_members.match?(/\A\d+\z/) && team_count.between?(min_team, max_team) && team_count.between?(1, 6)
+      errors << "teamMembers"
+    end
+
+    sanitized_other_members = []
+    if errors.empty? && team_count > 1
+      raw_others = body["otherMembers"]
+      if !raw_others.is_a?(Array) || raw_others.length != (team_count - 1)
+        errors << "otherMembers"
+      else
+        raw_others.each_with_index do |m, idx|
+          unless m.is_a?(Hash) && (m.keys.map(&:to_s) - %w[fullName department year phone]).empty?
+            errors << "member#{idx + 2}"
+            next
+          end
+          m_name = sanitize_text(m["fullName"], 100)
+          m_dept = sanitize_text(m["department"], 100)
+          m_year = sanitize_text(m["year"], 30)
+          m_phone = sanitize_text(m["phone"], 24)
+          ok_m = m_name && m_name.length >= 2 &&
+                 m_dept && m_dept.length >= 2 &&
+                 m_year && YEAR_ALLOWLIST.include?(m_year) &&
+                 m_phone && m_phone.match?(/\A[+\d\s()-]{7,20}\z/)
+          if ok_m
+            sanitized_other_members << {
+              "fullName" => m_name,
+              "department" => m_dept,
+              "year" => m_year,
+              "phone" => m_phone
+            }
+          else
+            errors << "member#{idx + 2}"
+          end
+        end
+      end
+    end
+
+    unless errors.empty?
+      next json_response(req, res, 400, { ok: false, error: "Invalid or incomplete fields: #{errors.join(', ')}" })
+    end
+
+    record = nil
+    capacity_full = false
+    STORE_MUTEX.synchronize do
+      list = read_enrollments
+      if list.length >= MAX_STORED_ENROLLMENTS
+        capacity_full = true
+      else
+        code = format("VL26-%04d", SecureRandom.random_number(9000) + 1000)
+        now_time = Time.now.utc
+        exp_time = now_time + PASS_TTL_SECONDS
+        qr_token = build_qr_token(code, exp_time.to_i)
+        record = {
+          "enrollmentId" => code,
+          "fullName" => full_name,
+          "email" => email,
+          "phone" => phone,
+          "college" => college,
+          "department" => department,
+          "year" => year,
+          "eventId" => event_id,
+          "eventTitle" => event_map[event_id],
+          "teamName" => team_name,
+          "teamMembers" => team_members,
+          "otherMembers" => sanitized_other_members,
+          "status" => "Enrolled",
+          "submittedAt" => now_time.iso8601,
+          "expiresAt" => exp_time.iso8601,
+          "qrToken" => qr_token
+        }
+        list.unshift(record)
+        write_enrollments(list)
+      end
+    end
+
+    if capacity_full
+      next json_response(req, res, 503, { ok: false, error: "Enrollment capacity reached" })
+    end
+
+    log_event("info", "student_enrolled", { enrollment_id: record["enrollmentId"], event_id: event_id })
+    json_response(req, res, 201, { ok: true, enrollment: record })
+  end
+end
+
+# Admin Login Endpoint (Strict Rate Limit + Constant-Time Check + HttpOnly Cookie)
+server.mount_proc "/api/admin/login" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("admin_login:#{ip}", limit: 8, window_sec: 300)
+      next json_response(req, res, 429, { ok: false, error: "Too many login attempts. Try again in 5 minutes." })
+    end
+
+    body, err_msg, err_code = parse_strict_json(req, allowed_keys: %w[passcode])
+    next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+    pass = body["passcode"].is_a?(String) ? body["passcode"] : ""
+    if pass.bytesize > 128 || !constant_time_equal?(pass, ADMIN_PASSCODE)
+      log_event("warn", "admin_login_failed", { ip: ip })
+      next json_response(req, res, 401, { ok: false, error: "Invalid organizer passcode." })
+    end
+
+    token, csrf = create_admin_session
+    res["Set-Cookie"] = "vulcan_admin_session=#{token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=#{SESSION_TTL_SECONDS}"
+    log_event("info", "admin_login_success", { ip: ip })
+    json_response(req, res, 200, { ok: true, csrfToken: csrf })
+  end
+end
+
+# Admin Session Check Endpoint
+server.mount_proc "/api/admin/session" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "GET"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    token = extract_session_token(req)
+    now = Time.now.to_i
+    session = SESSION_MUTEX.synchronize do
+      prune_sessions_locked(now)
+      ACTIVE_SESSIONS[token]
+    end
+    unless session
+      next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+    end
+
+    json_response(req, res, 200, { ok: true, csrfToken: session[:csrf] })
+  end
+end
+
+# Admin Logout Endpoint (Revokes Server Session + Clears Cookie)
+server.mount_proc "/api/admin/logout" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    if authorized_admin?(req, require_csrf: true)
+      token = extract_session_token(req)
+      SESSION_MUTEX.synchronize { ACTIVE_SESSIONS.delete(token) }
+    end
+    res["Set-Cookie"] = "vulcan_admin_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    json_response(req, res, 200, { ok: true })
+  end
+end
+
+# Protected Admin Enrollments Servlet (GET with Pagination, PATCH, DELETE + CSRF)
+class AdminEnrollmentsServlet < WEBrick::HTTPServlet::AbstractServlet
+  def do_OPTIONS(req, res)
+    with_concurrency_and_errors(req, res) {}
+  end
+
+  def do_GET(req, res)
+    with_concurrency_and_errors(req, res) do
+      ip = client_ip(req)
+      if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+        return json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+      end
+      return json_response(req, res, 401, { ok: false, error: "Unauthorized" }) unless authorized_admin?(req)
+
+      params = WEBrick::HTTPUtils.parse_query(req.query_string.to_s)
+      page = [[params["page"].to_i, 1].max, 1000].min
+      limit = params["limit"].to_i
+      limit = 200 if limit <= 0
+      limit = [limit, 500].min
+
+      all = STORE_MUTEX.synchronize { read_enrollments }
+      total = all.length
+      offset = (page - 1) * limit
+      slice = all.slice(offset, limit) || []
+
+      json_response(req, res, 200, {
+        ok: true,
+        enrollments: slice,
+        pagination: { page: page, limit: limit, total: total }
+      })
+    end
+  end
+
+  def do_PATCH(req, res)
+    with_concurrency_and_errors(req, res) do
+      ip = client_ip(req)
+      if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+        return json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+      end
+      unless authorized_admin?(req, require_csrf: true)
+        return json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+
+      body, err_msg, err_code = parse_strict_json(req, allowed_keys: %w[enrollmentId status])
+      return json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+      id = sanitize_text(body["enrollmentId"], 20)
+      status = sanitize_text(body["status"], 24)
+      unless id && id.match?(/\AVL26-\d{4}\z/) && status && STATUS_ALLOWLIST.include?(status)
+        return json_response(req, res, 400, { ok: false, error: "Invalid enrollmentId or status" })
+      end
+
+      updated = nil
+      STORE_MUTEX.synchronize do
+        list = read_enrollments
+        item = list.find { |r| r["enrollmentId"] == id }
+        if item
+          item["status"] = status
+          updated = item
+          write_enrollments(list)
+        end
+      end
+
+      if updated
+        log_event("info", "enrollment_status_updated", { enrollment_id: id, status: status })
+        json_response(req, res, 200, { ok: true, enrollment: updated })
+      else
+        json_response(req, res, 404, { ok: false, error: "Enrollment not found" })
+      end
+    end
+  end
+
+  def do_DELETE(req, res)
+    with_concurrency_and_errors(req, res) do
+      ip = client_ip(req)
+      if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+        return json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+      end
+      unless authorized_admin?(req, require_csrf: true)
+        return json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+
+      params = WEBrick::HTTPUtils.parse_query(req.query_string.to_s)
+      id = sanitize_text(params["id"], 20)
+      unless id && id.match?(/\AVL26-\d{4}\z/)
+        return json_response(req, res, 400, { ok: false, error: "Invalid enrollment id" })
+      end
+
+      removed = false
+      STORE_MUTEX.synchronize do
+        list = read_enrollments
+        before = list.length
+        list.reject! { |r| r["enrollmentId"] == id }
+        removed = list.length < before
+        write_enrollments(list) if removed
+      end
+
+      if removed
+        log_event("info", "enrollment_deleted", { enrollment_id: id })
+        json_response(req, res, 200, { ok: true })
+      else
+        json_response(req, res, 404, { ok: false, error: "Enrollment not found" })
+      end
+    end
+  end
+end
+
+server.mount "/api/admin/enrollments", AdminEnrollmentsServlet
+
+# Protected Venue Gate QR Verification & Auto Check-In Endpoint
+server.mount_proc "/api/admin/verify-qr" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("admin_api:#{ip}", limit: 180, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+    end
+
+    unless authorized_admin?(req, require_csrf: true)
+      next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+    end
+
+    body, err_msg, err_code = parse_strict_json(req, allowed_keys: %w[qrData autoCheckIn])
+    next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+    qr_raw = sanitize_text(body["qrData"], 220)
+    auto_check_in = body["autoCheckIn"] != false
+    unless qr_raw
+      next json_response(req, res, 400, { ok: false, verdict: "invalid", error: "QR payload is empty." })
+    end
+
+    target_id = nil
+    token_exp = nil
+
+    if (m = qr_raw.match(/\AVULCAN26\|(VL26-\d{4})\|(\d{9,12})\|([a-f0-9]{24})\z/i))
+      target_id = m[1].upcase
+      token_exp = m[2].to_i
+      sig = m[3].downcase
+      expected_sig = compute_pass_hmac(target_id, token_exp)
+      unless constant_time_equal?(sig, expected_sig)
+        log_event("warn", "qr_forged_signature", { enrollment_id: target_id })
+        next json_response(req, res, 403, { ok: false, verdict: "invalid", error: "INVALID TICKET SIGNATURE — Possible tampered QR." })
+      end
+      if Time.now.utc.to_i > token_exp
+        log_event("info", "qr_expired", { enrollment_id: target_id })
+        next json_response(req, res, 403, { ok: false, verdict: "expired", error: "TICKET EXPIRED — 10-day validity window has ended." })
+      end
+    elsif (m_id = qr_raw.upcase.match(/\A(VL26-\d{4})\z/))
+      target_id = m_id[1]
+    else
+      next json_response(req, res, 400, { ok: false, verdict: "invalid", error: "Unrecognized QR format." })
+    end
+
+    result_verdict = nil
+    result_record = nil
+    expired_flag = false
+
+    STORE_MUTEX.synchronize do
+      list = read_enrollments
+      item = list.find { |r| r["enrollmentId"] == target_id }
+      if item
+        exp_iso = item["expiresAt"]
+        if exp_iso && !exp_iso.to_s.empty?
+          begin
+            if Time.now.utc > Time.parse(exp_iso.to_s)
+              expired_flag = true
+            end
+          rescue ArgumentError
+            # Fallback to token_exp already checked
+          end
+        end
+
+        unless expired_flag
+          if item["status"] == "Checked In"
+            result_verdict = "already_checked_in"
+          elsif auto_check_in
+            item["status"] = "Checked In"
+            item["checkedInAt"] = Time.now.utc.iso8601
+            write_enrollments(list)
+            result_verdict = "granted"
+          else
+            result_verdict = "valid_pending_checkin"
+          end
+          result_record = item
+        end
+      end
+    end
+
+    if expired_flag
+      next json_response(req, res, 403, { ok: false, verdict: "expired", error: "TICKET EXPIRED — 10-day pass validity elapsed." })
+    end
+
+    unless result_record
+      next json_response(req, res, 404, { ok: false, verdict: "not_found", error: "No registration found for #{target_id}." })
+    end
+
+    log_event("info", "qr_verified", { enrollment_id: target_id, verdict: result_verdict })
+    msg = case result_verdict
+          when "granted" then "VERIFIED & CHECKED IN — Entry Granted"
+          when "already_checked_in" then "ALREADY CHECKED IN — Duplicate Scan Alert"
+          else "VALID ARENA PASS — Ready for Check-In"
+          end
+    json_response(req, res, 200, { ok: true, verdict: result_verdict, message: msg, enrollment: result_record })
+  end
+end
+
+# Public Contact & Social Links Endpoint (Read-Only)
+server.mount_proc "/api/links" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "GET"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    links = LINKS_MUTEX.synchronize { read_links }
+    json_response(req, res, 200, { ok: true, links: links })
+  end
+end
+
+# Protected Admin Contact & Social Links Management
+server.mount_proc "/api/admin/links" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    ip = client_ip(req)
+    if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+    end
+
+    case req.request_method
+    when "GET"
+      unless authorized_admin?(req)
+        next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+      links = LINKS_MUTEX.synchronize { read_links }
+      json_response(req, res, 200, { ok: true, links: links })
+    when "POST"
+      unless authorized_admin?(req, require_csrf: true)
+        next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+
+      body, err_msg, err_code = parse_strict_json(req, allowed_keys: DEFAULT_LINKS.keys)
+      next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+      updated = {}
+      errors = []
+
+      email_raw = body.key?("contactEmail") ? body["contactEmail"] : nil
+      if email_raw.nil? || !email_raw.is_a?(String)
+        errors << "contactEmail"
+      else
+        cleaned_email = email_raw.encode("UTF-8", invalid: :replace, undef: :replace, replace: "").gsub(/[\x00-\x1F\x7F]/, "").strip
+        if !cleaned_email.empty? && (!cleaned_email.match?(/\A[^@\s]+@[^@\s]+\.[^@\s]+\z/) || cleaned_email.length > 120)
+          errors << "contactEmail"
+        else
+          updated["contactEmail"] = cleaned_email
+        end
+      end
+
+      %w[linkedin instagram github x].each do |key|
+        raw = body.key?(key) ? body[key] : ""
+        unless raw.is_a?(String)
+          errors << key
+          next
+        end
+        cleaned = raw.encode("UTF-8", invalid: :replace, undef: :replace, replace: "").gsub(/[\x00-\x1F\x7F]/, "").strip
+        if valid_http_url?(cleaned)
+          updated[key] = cleaned
+        else
+          errors << key
+        end
+      end
+
+      unless errors.empty?
+        next json_response(req, res, 400, { ok: false, error: "Invalid link fields (must be http/https URLs or valid email): #{errors.join(', ')}" })
+      end
+
+      LINKS_MUTEX.synchronize { write_links(updated) }
+      log_event("info", "admin_links_updated", { keys: updated.keys })
+      json_response(req, res, 200, { ok: true, links: updated })
+    else
+      json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+  end
+end
+
+# Public Site Configuration Endpoint (Read-Only)
+server.mount_proc "/api/site-config" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "GET"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    cfg = CONFIG_MUTEX.synchronize { read_site_config }
+    json_response(req, res, 200, { ok: true, config: cfg })
+  end
+end
+
+# Protected Admin Site Configuration Endpoint (CMS)
+server.mount_proc "/api/admin/site-config" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    ip = client_ip(req)
+    if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+    end
+
+    case req.request_method
+    when "GET"
+      unless authorized_admin?(req)
+        next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+      cfg = CONFIG_MUTEX.synchronize { read_site_config }
+      json_response(req, res, 200, { ok: true, config: cfg })
+    when "POST"
+      unless authorized_admin?(req, require_csrf: true)
+        next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+      end
+
+      allowed_root_keys = %w[site intro hero about events schedule speakers sponsors video footer]
+      body, err_msg, err_code = parse_strict_json(req, allowed_keys: allowed_root_keys, max_bytes: MAX_CONFIG_BODY_BYTES)
+      next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+      sanitized = sanitize_config_node(body)
+      CONFIG_MUTEX.synchronize { write_site_config(sanitized) }
+      log_event("info", "admin_site_config_updated", { keys: sanitized.keys })
+      json_response(req, res, 200, { ok: true, config: sanitized })
+    else
+      json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+  end
+end
+
+# Protected Admin Video Upload (Strict Magic-Byte Check + 50MB Cap)
+server.mount_proc "/api/admin/upload-video" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("admin_upload:#{ip}", limit: 15, window_sec: 300)
+      next json_response(req, res, 429, { ok: false, error: "Too many uploads. Try again shortly." })
+    end
+
+    unless authorized_admin?(req, require_csrf: true)
+      next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+    end
+
+    content_len = req["Content-Length"].to_i
+    if content_len <= 0 || content_len > MAX_VIDEO_UPLOAD_BYTES
+      next json_response(req, res, 413, { ok: false, error: "Video must be between 1 byte and 50 MB." })
+    end
+
+    raw = req.body.to_s.b
+    if raw.bytesize <= 12 || raw.bytesize > MAX_VIDEO_UPLOAD_BYTES
+      next json_response(req, res, 413, { ok: false, error: "Video payload size out of bounds." })
+    end
+
+    # Magic-byte verification (never trust client filename or Content-Type)
+    is_mp4 = raw.bytesize >= 8 && raw.byteslice(4, 4) == "ftyp".b
+    is_webm = raw.bytesize >= 4 && raw.byteslice(0, 4) == "\x1A\x45\xDF\xA3".b
+    unless is_mp4 || is_webm
+      next json_response(req, res, 400, { ok: false, error: "Unsupported format. Only MP4 and WebM video binaries are permitted." })
+    end
+
+    ext = is_mp4 ? ".mp4" : ".webm"
+    FileUtils.mkdir_p(VIDEOS_DIR)
+    safe_name = "#{SecureRandom.hex(12)}#{ext}"
+    dest = File.join(VIDEOS_DIR, safe_name)
+    tmp = "#{dest}.tmp.#{Process.pid}"
+
+    begin
+      File.binwrite(tmp, raw)
+      File.rename(tmp, dest)
+    ensure
+      File.delete(tmp) if File.exist?(tmp)
+    end
+
+    public_url = "/videos/#{safe_name}"
+    log_event("info", "admin_video_uploaded", { file: safe_name, bytes: raw.bytesize })
+    json_response(req, res, 201, { ok: true, url: public_url })
+  end
+end
+
+# Strict Static File Allowlist Handler (with HTTP 206 Range support for /videos/*)
+server.mount_proc "/" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless %w[GET HEAD].include?(req.request_method)
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    clean_path = req.path.to_s
+    if clean_path.include?("..") || clean_path.include?("\x00")
+      res.status = 403
+      apply_security_headers(res)
+      res.body = "Forbidden"
+      next
+    end
+
+    # Stream uploaded or local MP4/WebM files with HTTP 206 Range support for timestamp seeking
+    if (m = clean_path.match(/\A\/videos\/([A-Za-z0-9_-]{1,64}\.(mp4|webm))\z/))
+      video_path = File.expand_path(File.join(VIDEOS_DIR, m[1]))
+      unless video_path.start_with?(VIDEOS_DIR + File::SEPARATOR) && File.file?(video_path)
+        res.status = 404
+        apply_security_headers(res)
+        res.body = "Not Found"
+        next
+      end
+
+      total = File.size(video_path)
+      mime = m[2] == "mp4" ? "video/mp4" : "video/webm"
+      res["Content-Type"] = mime
+      res["Accept-Ranges"] = "bytes"
+      res["Cache-Control"] = "public, max-age=300"
+      apply_security_headers(res)
+
+      range_hdr = req["Range"].to_s
+      if !range_hdr.empty? && (rm = range_hdr.match(/\Abytes=(\d*)-(\d*)\z/))
+        start_pos = rm[1].empty? ? 0 : rm[1].to_i
+        end_pos = rm[2].empty? ? total - 1 : [rm[2].to_i, total - 1].min
+        if start_pos >= total || start_pos > end_pos
+          res.status = 416
+          res["Content-Range"] = "bytes */#{total}"
+          res.body = ""
+          next
+        end
+
+        chunk_len = end_pos - start_pos + 1
+        res.status = 206
+        res["Content-Range"] = "bytes #{start_pos}-#{end_pos}/#{total}"
+        res["Content-Length"] = chunk_len.to_s
+        if req.request_method == "HEAD"
+          res.body = ""
+        else
+          res.body = File.open(video_path, "rb") { |f| f.seek(start_pos); f.read(chunk_len) }
+        end
+      else
+        res.status = 200
+        res["Content-Length"] = total.to_s
+        res.body = req.request_method == "HEAD" ? "" : File.binread(video_path)
+      end
+      next
+    end
+
+    entry = PUBLIC_STATIC_FILES[clean_path]
+    unless entry
+      status_code = clean_path.end_with?(".json", ".rb") || clean_path.start_with?("/.") || %w[/1 /design /sec /introx].include?(clean_path) ? 403 : 404
+      res.status = status_code
+      res["Content-Type"] = "text/plain; charset=utf-8"
+      apply_security_headers(res)
+      res.body = status_code == 403 ? "Forbidden" : "Not Found"
+      next
+    end
+
+    file_path = File.expand_path(File.join(ROOT_DIR, entry[:file]))
+    unless file_path.start_with?(ROOT_DIR + File::SEPARATOR) && File.file?(file_path)
+      res.status = 404
+      apply_security_headers(res)
+      res.body = "Not Found"
+      next
+    end
+
+    res.status = 200
+    res["Content-Type"] = entry[:type]
+    res["Cache-Control"] = entry[:type].start_with?("text/html") ? "no-store" : "public, max-age=300"
+    is_admin_page = %w[/admin /admin.html].include?(clean_path)
+    apply_security_headers(res, is_html: entry[:type].start_with?("text/html"), allow_camera: is_admin_page)
+    res.body = req.request_method == "HEAD" ? "" : File.binread(file_path)
+  end
+end
+
+# Graceful Shutdown & Non-Fatal Thread Exception Safeguards
+Thread.report_on_exception = false
+trap("INT") { log_event("info", "server_shutdown", { signal: "INT" }); server.shutdown }
+trap("TERM") { log_event("info", "server_shutdown", { signal: "TERM" }); server.shutdown }
+
+log_event("info", "server_started", { port: PORT })
+server.start

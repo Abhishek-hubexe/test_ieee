@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>VULCAN '26 — Admin &amp; CMS Console</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Antonio:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="admin.css" />
+</head>
+<body>
+  <!-- Gate 1: Admin Passcode Login -->
+  <main class="admin-gate" id="admin-login-view">
+    <section class="gate-card">
+      <div class="gate-top">
+        <span class="gate-badge">RESTRICTED // ORGANIZER CONSOLE</span>
+        <span class="gate-mark">V</span>
+      </div>
+      <h1 class="gate-title">ADMIN &amp; CMS PORTAL</h1>
+      <p class="gate-sub">
+        Authenticate to manage student registrations, customize all event details, intro cards, speakers, schedule, and social redirect links.
+      </p>
+
+      <form id="admin-login-form" class="gate-form" novalidate>
+        <label for="admin-passcode">Organizer Passcode</label>
+        <input
+          type="password"
+          id="admin-passcode"
+          name="passcode"
+          placeholder="Enter passcode"
+          autocomplete="current-password"
+          required
+        />
+        <div class="gate-error" id="admin-login-error" hidden></div>
+        <button type="submit" class="btn-solid">Unlock Admin Console →</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Gate 2: Authenticated Admin Console -->
+  <div class="admin-shell" id="admin-console-view" hidden>
+    <header class="admin-topbar">
+      <div class="topbar-left">
+        <span class="gate-mark gate-mark-red">V</span>
+        <div>
+          <span class="mono-xs">ORGANIZER PORTAL // LIVE CMS &amp; ROSTER</span>
+          <h1 class="topbar-title">VULCAN '26 CONTROL DESK</h1>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="cms-toast" id="cms-global-status" hidden></span>
+        <button type="button" class="btn-outline-sm" id="btn-refresh">Refresh</button>
+        <button type="button" class="btn-outline-sm" id="btn-export-csv">Export CSV</button>
+        <button type="button" class="btn-solid-sm" id="btn-logout">Sign Out</button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="admin-tabs" aria-label="Admin sections">
+      <button type="button" class="admin-tab active" data-tab="roster">Registrations</button>
+      <button type="button" class="admin-tab" data-tab="scanner">Venue QR Scanner</button>
+      <button type="button" class="admin-tab" data-tab="branding">Site &amp; Intro</button>
+      <button type="button" class="admin-tab" data-tab="events">Events (Add / Edit / Order)</button>
+      <button type="button" class="admin-tab" data-tab="schedule">Schedule &amp; Sponsors</button>
+      <button type="button" class="admin-tab" data-tab="video">Event Video</button>
+      <button type="button" class="admin-tab" data-tab="links">Contact &amp; Social Links</button>
+    </nav>
+
+    <main class="admin-main">
+      <!-- TAB 1: REGISTRATIONS ROSTER -->
+      <section class="tab-panel" id="panel-roster">
+        <div class="stats-grid">
+          <article class="stat-box stat-box-dark">
+            <span class="mono-xs">TOTAL REGISTRATIONS</span>
+            <strong class="stat-val" id="stat-total">0</strong>
+          </article>
+          <article class="stat-box">
+            <span class="mono-xs">TOTAL PARTICIPANTS</span>
+            <strong class="stat-val" id="stat-members">0</strong>
+          </article>
+          <article class="stat-box">
+            <span class="mono-xs">APPROVED / CHECKED IN</span>
+            <strong class="stat-val" id="stat-verified">0</strong>
+          </article>
+          <article class="stat-box">
+            <span class="mono-xs">PENDING REVIEW</span>
+            <strong class="stat-val" id="stat-pending">0</strong>
+          </article>
+        </div>
+
+        <div class="floating-panel panel-gap">
+          <div class="panel-head"><span class="mono-xs">BY EVENT TRACK</span></div>
+          <div class="track-pills" id="track-breakdown"></div>
+        </div>
+
+        <div class="floating-panel panel-gap">
+          <div class="toolbar">
+            <input type="search" id="admin-search" class="toolbar-search" placeholder="Search student name, email, dept, team, or ID..." />
+            <select id="admin-filter-event" class="toolbar-select"><option value="all">All Events</option></select>
+            <select id="admin-filter-status" class="toolbar-select">
+              <option value="all">All Statuses</option>
+              <option value="Enrolled">Enrolled</option>
+              <option value="Approved">Approved</option>
+              <option value="Checked In">Checked In</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="roster-table">
+              <thead>
+                <tr>
+                  <th>Pass ID</th>
+                  <th>Lead Participant</th>
+                  <th>Contact</th>
+                  <th>Department &amp; Year</th>
+                  <th>Event &amp; Team Members</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="roster-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SITE, INTRO & COPY CUSTOMIZATION -->
+      <section class="tab-panel" id="panel-branding" hidden>
+        <form id="cms-branding-form" class="floating-panel cms-form">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">GENERAL IDENTITY &amp; HERO</span>
+              <h2 class="panel-title">SITE, INTRO &amp; COPY SETTINGS</h2>
+            </div>
+            <button type="submit" class="btn-solid-sm">Save &amp; Publish Changes →</button>
+          </div>
+
+          <div class="cms-grid-2">
+            <div class="cms-field"><label>Event Name</label><input type="text" id="cfg-eventName" required /></div>
+            <div class="cms-field"><label>Logo Monogram (1–2 chars)</label><input type="text" id="cfg-logoLetter" maxlength="3" /></div>
+            <div class="cms-field"><label>Brand Prefix Code</label><input type="text" id="cfg-brandCode" /></div>
+            <div class="cms-field"><label>College / Organisation Name</label><input type="text" id="cfg-collegeName" /></div>
+            <div class="cms-field"><label>Event Date Label</label><input type="text" id="cfg-datesLabel" /></div>
+            <div class="cms-field"><label>Countdown Target ISO Date</label><input type="text" id="cfg-targetIsoDate" placeholder="2026-12-11T09:00:00+05:30" /></div>
+            <div class="cms-field"><label>Event Location / Venue</label><input type="text" id="cfg-location" /></div>
+            <div class="cms-field"><label>Main Event Tagline</label><input type="text" id="cfg-tagline" /></div>
+            <div class="cms-field"><label>Hero Heading</label><input type="text" id="cfg-heroHeadline" /></div>
+            <div class="cms-field"><label>About Heading</label><input type="text" id="cfg-aboutHeading" /></div>
+          </div>
+
+          <div class="cms-field"><label>Hero Description</label><textarea id="cfg-heroDescription" rows="2"></textarea></div>
+          <div class="cms-field"><label>About Lead Paragraph</label><textarea id="cfg-aboutLead" rows="2"></textarea></div>
+          <div class="cms-field"><label>Footer Short Description</label><textarea id="cfg-footerDesc" rows="2"></textarea></div>
+
+          <div class="cms-subhead">INTRO SCENE 4 TITLE CARDS (EDITABLE SEQUENCE)</div>
+          <div id="cms-intro-cards-list" class="cms-stack"></div>
+        </form>
+      </section>
+
+      <!-- TAB 3: EVENTS MANAGER -->
+      <section class="tab-panel" id="panel-events" hidden>
+        <div class="floating-panel">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">ADD, EDIT, REORDER OR DELETE COMPETITIONS</span>
+              <h2 class="panel-title">TECHNICAL EVENTS MANAGER</h2>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn-outline-sm" id="btn-add-event">+ Add New Event</button>
+              <button type="button" class="btn-solid-sm" id="btn-save-events">Publish Events →</button>
+            </div>
+          </div>
+          <div id="cms-events-list" class="cms-stack"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SCHEDULE, SPEAKERS & SPONSORS -->
+      <section class="tab-panel" id="panel-schedule" hidden>
+        <div class="floating-panel">
+          <div class="panel-head-split">
+            <div><span class="mono-xs">TIMELINE SLOTS</span><h2 class="panel-title">SCHEDULE MANAGER</h2></div>
+            <div class="row-actions">
+              <button type="button" class="btn-outline-sm" id="btn-add-schedule">+ Add Slot</button>
+              <button type="button" class="btn-solid-sm" id="btn-save-schedule">Publish Schedule →</button>
+            </div>
+          </div>
+          <div id="cms-schedule-list" class="cms-stack"></div>
+        </div>
+
+        <div class="floating-panel panel-gap">
+          <div class="panel-head-split">
+            <div><span class="mono-xs">OPTIONAL PARTNERS (HIDDEN WHEN EMPTY)</span><h2 class="panel-title">SPONSORS MANAGER</h2></div>
+            <div class="row-actions">
+              <button type="button" class="btn-outline-sm" id="btn-add-sponsor">+ Add Sponsor</button>
+              <button type="button" class="btn-solid-sm" id="btn-save-sponsors">Publish Sponsors →</button>
+            </div>
+          </div>
+          <div id="cms-sponsors-list" class="cms-stack"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: EVENT VIDEO & TIMESTAMP CHAPTERS -->
+      <section class="tab-panel" id="panel-video" hidden>
+        <div class="floating-panel cms-form">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">UPLOAD MP4/WEBM OR PASTE YOUTUBE/VIMEO/MP4 URL</span>
+              <h2 class="panel-title">EVENT VIDEO &amp; TIMESTAMPS</h2>
+            </div>
+            <button type="button" class="btn-solid-sm" id="btn-save-video">Publish Video →</button>
+          </div>
+
+          <div class="cms-item-card">
+            <div class="cms-item-bar"><strong>UPLOAD LOCAL VIDEO FILE (MP4 / WEBM · MAX 50 MB)</strong></div>
+            <div class="links-actions">
+              <input type="file" id="vid-file-input" accept="video/mp4,video/webm" />
+              <button type="button" class="btn-outline-sm" id="btn-upload-video">Upload Video File ↑</button>
+              <span class="mono-xs" id="vid-upload-status"></span>
+            </div>
+          </div>
+
+          <div class="cms-grid-2">
+            <div class="cms-field"><label for="vid-url">Active Video URL ("demo" for built-in reel)</label><input type="text" id="vid-url" placeholder="/videos/event.mp4 or https://youtube.com/watch?v=..." /></div>
+            <div class="cms-field"><label for="vid-title">Video Title</label><input type="text" id="vid-title" /></div>
+            <div class="cms-field"><label for="vid-aspect">Aspect Ratio Mode (Auto fits 9:16, 16:9, 1:1, 4:5)</label><select id="vid-aspect"><option value="auto">Auto Detect From Video (Recommended)</option><option value="9:16">9:16 Vertical Reel / Shorts</option><option value="16:9">16:9 Widescreen Cinema</option><option value="4:5">4:5 Portrait Feed</option><option value="1:1">1:1 Square</option><option value="4:3">4:3 Classic</option></select></div>
+            <div class="cms-field"><label for="vid-dur">Preview Duration (Seconds)</label><input type="number" id="vid-dur" min="5" max="7200" /></div>
+            <div class="cms-field"><label for="vid-desc">Section Caption</label><input type="text" id="vid-desc" /></div>
+          </div>
+
+          <div class="panel-head-split cms-subhead-row">
+            <div class="cms-subhead cms-subhead-clean">TIMESTAMP CHAPTERS (CLICKABLE SCRUB TARGETS)</div>
+            <button type="button" class="btn-outline-sm" id="btn-add-chapter">+ Add Timestamp</button>
+          </div>
+          <div id="cms-chapters-list" class="cms-stack"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: VENUE QR SCANNER -->
+      <section class="tab-panel" id="panel-scanner" hidden>
+        <div class="floating-panel">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">SPOT ENTRY VERIFICATION · 10-DAY HMAC PASS CHECK</span>
+              <h2 class="panel-title">VENUE QR SCANNER</h2>
+            </div>
+            <label class="scanner-toggle">
+              <input type="checkbox" id="qr-auto-checkin" checked />
+              <span>Auto Check-In on Valid Scan</span>
+            </label>
+          </div>
+
+          <div class="scanner-grid">
+            <div class="scanner-left">
+              <div class="cam-viewport" id="qr-cam-box">
+                <video id="qr-cam-video" class="scanner-video" playsinline muted hidden></video>
+                <div class="cam-placeholder" id="qr-cam-placeholder">
+                  <strong>CAMERA STANDBY</strong>
+                  <span>Click Start Camera to scan student QR codes live, or scan via USB barcode gun / Pass ID below.</span>
+                </div>
+              </div>
+
+              <div class="scanner-controls">
+                <button type="button" class="btn-solid-sm" id="btn-start-cam">Start Camera Scan</button>
+                <button type="button" class="btn-outline-sm" id="btn-stop-cam" hidden>Stop Camera</button>
+                <label class="btn-outline-sm scanner-upload-btn" for="qr-file-input">Scan QR Image File</label>
+                <input type="file" id="qr-file-input" accept="image/*" hidden />
+              </div>
+
+              <form id="qr-manual-form" class="scanner-manual-form" novalidate>
+                <label for="qr-manual-input" class="mono-xs">USB SCANNER INPUT / PASS ID OR FULL QR TOKEN</label>
+                <div class="scanner-manual-row">
+                  <input type="text" id="qr-manual-input" placeholder="Scan with handheld scanner or type VL26-XXXX / VULCAN26|..." autocomplete="off" />
+                  <button type="submit" class="btn-solid-sm">Verify Pass →</button>
+                </div>
+                <div class="mono-xs scanner-hint" id="qr-cam-status">Ready for camera, image, USB scanner, or manual Pass ID lookup.</div>
+              </form>
+            </div>
+
+            <div class="scanner-right">
+              <div class="verdict-card verdict-idle" id="qr-verdict-box">
+                <div class="verdict-banner" id="qr-verdict-title">AWAITING SCAN</div>
+                <p class="verdict-sub" id="qr-verdict-msg">Scan a student's Arena Pass QR code or enter a Pass ID to verify entry authenticity and 10-day validity.</p>
+                <div class="verdict-details" id="qr-verdict-details" hidden></div>
+              </div>
+
+              <div class="scan-log-wrap">
+                <div class="cms-subhead cms-subhead-clean">RECENT GATE SCANS</div>
+                <ul class="scan-log-list" id="qr-scan-log">
+                  <li class="scan-log-empty">No scans recorded in this session yet.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: CONTACT & SOCIAL LINKS -->
+      <section class="tab-panel" id="panel-links" hidden>
+        <section class="floating-panel">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">FOOTER &amp; REDIRECT TARGETS</span>
+              <h2 class="panel-title">CONTACT &amp; SOCIAL LINKS</h2>
+            </div>
+            <span class="links-status" id="links-save-status" hidden></span>
+          </div>
+
+          <form id="admin-links-form" class="links-form" novalidate>
+            <div class="links-grid">
+              <div class="link-field"><label for="link-email">Contact Email</label><input type="email" id="link-email" name="contactEmail" /></div>
+              <div class="link-field"><label for="link-linkedin">LinkedIn URL</label><input type="url" id="link-linkedin" name="linkedin" /></div>
+              <div class="link-field"><label for="link-instagram">Instagram URL</label><input type="url" id="link-instagram" name="instagram" /></div>
+              <div class="link-field"><label for="link-github">GitHub URL</label><input type="url" id="link-github" name="github" /></div>
+              <div class="link-field"><label for="link-x">X / Twitter URL</label><input type="url" id="link-x" name="x" /></div>
+            </div>
+            <div class="links-actions">
+              <button type="submit" class="btn-solid-sm">Save &amp; Publish Links →</button>
+            </div>
+          </form>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>
