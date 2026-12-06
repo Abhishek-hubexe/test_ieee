@@ -1,0 +1,276 @@
+TECHNICAL EVENT WEBSITE — PREMIUM RETRO-FUTURISTIC DESIGN
+
+Design and develop a visually stunning, highly interactive, premium technical event website inspired by the reference video. Replicate its overall visual language, composition, typography, animations, monochromatic colour scheme, and creative layout while adapting the entire concept to a technical event or college tech fest.
+
+The website should feel like a professionally designed creative-agency website rather than a conventional college event registration page.
+
+ 1.⁠ ⁠Overall Design Philosophy
+
+Create a monochromatic, retro-futuristic, editorial-style website.
+
+The visual direction should include:
+
+•⁠  ⁠Pure black, white, and subtle grey colour palette.
+•⁠  ⁠Oversized, bold, condensed typography.
+•⁠  ⁠Creative black organic shapes and abstract geometric elements.
+•⁠  ⁠Technical illustrations, 3D objects, circuit-board graphics, robots, microchips, and futuristic technology-themed artwork.
+•⁠  ⁠Minimalist navigation with carefully balanced spacing.
+•⁠  ⁠Floating website sections with subtle shadows and rounded corners.
+•⁠  ⁠Strong contrast between typography and backgrounds.
+•⁠  ⁠Smooth transitions and visually engaging scrolling effects.
+
+Avoid conventional website templates, colourful gradients, generic corporate layouts, and excessive cards.
+
+ 2.⁠ ⁠Navigation Bar
+
+Create a minimal navigation bar at the top.
+
+Include:
+
+•⁠  ⁠Event logo and event name on the left.
+•⁠  ⁠Home
+•⁠  ⁠About
+•⁠  ⁠Events
+•⁠  ⁠Schedule
+•⁠  ⁠Speakers
+•⁠  ⁠Sponsors
+•⁠  ⁠Contact
+•⁠  ⁠Register Now button on the right.
+
+The navigation should be clean, compact, and visually consistent with the reference design.
+
+Make it sticky while scrolling, with smooth section navigation.
+
+ 3.⁠ ⁠Hero Section — Main Landing Page
+
+This section must closely follow the reference video’s first screen.
+
+Create a large floating website canvas positioned centrally against a light grey or off-white background.
+
+Main headline:
+
+“BEYOND THE LIMITS OF TECHNOLOGY”
+
+Supporting headline:
+
+“INNOVATE. CREATE. COMPETE.”
+
+Add a short description:
+
+“An exciting platform where innovation meets creativity. Explore emerging technologies, challenge your skills, collaborate with brilliant minds, and experience the future of engineering.”
+
+Include two CTA buttons:
+
+•⁠  ⁠Explore Events
+•⁠  ⁠Register Now
+
+Visual elements:
+
+•⁠  ⁠Large black abstract organic shapes.
+•⁠  ⁠Monochrome 3D illustrations of robots, processors, circuit boards, satellites, and futuristic engineering objects.
+•⁠  ⁠Creative technical illustrations placed around the headline.
+•⁠  ⁠Small decorative stars, dots, lines, and geometric elements.
+
+Use asymmetric positioning similar to the reference video.
+
+The main heading should be extremely bold and visually dominant.
+
+ 4.⁠ ⁠About the Event Section
+
+Create a creative section introducing the technical event.
+
+Heading:
+
+“WHERE IDEAS BECOME INNOVATION”
+
+Description:
+
+Explain the purpose of the event, its technical focus, opportunities for students, innovation, teamwork, and practical learning.
+
+Display three visually distinct information blocks:
+
+•⁠  ⁠Innovation — Discover new ideas and technologies.
+•⁠  ⁠Collaboration — Connect with developers, engineers, and innovators.
+•⁠  ⁠Competition — Challenge yourself through technical activities.
+
+Use oversized typography, monochrome illustrations, and abstract backgrounds instead of ordinary rectangular cards.
+
+ 5.⁠ ⁠Technical Events Section
+
+Create a visually interesting section showcasing different technical competitions.
+
+Include examples:
+
+•⁠  ⁠Hackathon
+•⁠  ⁠Coding Challenge
+•⁠  ⁠
+
+•⁠  ⁠Technical Quiz
+•⁠  ⁠Project Exhibition
+•⁠  ⁠Debugging Challenge
+
+Each event should have:
+
+•⁠  ⁠Event title
+•⁠  ⁠Short description
+•⁠  ⁠Event illustration
+•⁠  ⁠Date and time
+•⁠  ⁠Team size
+•⁠  ⁠Registration availability
+•⁠  ⁠Learn More button
+•⁠  ⁠Register button
+
+Use a creative editorial grid with alternating layouts, oversized numbers, and hover animations.
+
+Each event must open its own detailed information page or modal.
+
+ 6.⁠ ⁠Event Schedule Section
+
+Create an interactive timeline.
+
+Include:
+
+•⁠  ⁠Event opening ceremony
+•⁠  ⁠Keynote sessions
+•⁠  ⁠Technical competitions
+•⁠  ⁠Workshops
+•⁠  ⁠Project demonstrations
+•⁠  ⁠Final presentations
+•⁠  ⁠Prize distribution
+•⁠  ⁠Closing ceremony
+
+Use a visually creative vertical timeline with connecting lines, numbered sections, and subtle animations.
+
+Allow users to filter the schedule by event category or day.
+
+ 7.⁠ ⁠Speakers and Mentors
+
+Create a monochromatic speaker showcase.
+
+Each profile should include:
+
+•⁠  ⁠Speaker photograph
+•⁠  ⁠Name
+•⁠  ⁠Designation
+•⁠  ⁠Organisation
+•⁠  ⁠Area of expertise
+•⁠  ⁠Short biography
+
+Use large editorial typography and image layouts rather than generic profile cards.
+
+ 8.⁠ ⁠Sponsors and Partners
+
+Create a clean sponsors section.
+
+Display sponsor logos in monochrome or their original brand colours where necessary.
+
+Include:
+
+•⁠  ⁠Title Sponsor
+•⁠  ⁠Gold Sponsors
+•⁠  ⁠Silver Sponsors
+•⁠  ⁠Technical Partners
+•⁠  ⁠Community Partners
+
+Use elegant hover effects and subtle separators.
+
+ 9.⁠ ⁠Registration Section
+
+Create an attractive registration section.
+
+Headline:
+
+“YOUR NEXT BIG IDEA STARTS HERE.”
+
+Provide a functional registration form with:
+
+•⁠  ⁠Full name
+•⁠  ⁠Email address
+•⁠  ⁠Phone number
+•⁠  ⁠College name
+•⁠  ⁠Department
+•⁠  ⁠Year of study
+•⁠  ⁠Selected event
+•⁠  ⁠Team name
+•⁠  ⁠Number of team members
+
+Include form validation, clear error messages, successful registration confirmation, and a registration status page.
+
+Make the registration process simple and responsive.
+
+10.⁠ ⁠Countdown Section
+
+Display a live countdown timer for the event.
+
+Include:
+
+•⁠  ⁠Days
+•⁠  ⁠Hours
+•⁠  ⁠Minutes
+•⁠  ⁠Seconds
+
+Use oversized numerical typography with subtle animated transitions.
+
+11.⁠ ⁠Footer
+
+Create a minimal black footer containing:
+
+•⁠  ⁠Event logo
+•⁠  ⁠Short event description
+•⁠  ⁠Navigation links
+•⁠  ⁠Contact email
+•⁠  ⁠Social media links
+•⁠  ⁠College/organisation information
+•⁠  ⁠Copyright information
+
+12.⁠ ⁠Animations and Interactions
+
+The website must feel alive, just like the reference video.
+
+Implement:
+
+•⁠  ⁠Smooth scrolling between sections.
+•⁠  ⁠Text reveal animations.
+•⁠  ⁠Organic shapes moving subtly in the background.
+•⁠  ⁠Scroll-triggered section transitions.
+•⁠  ⁠Parallax movement for technical illustrations.
+•⁠  ⁠Magnetic or responsive button hover effects.
+•⁠  ⁠Image hover transitions.
+•⁠  ⁠Animated event cards.
+•⁠  ⁠Smooth navigation transitions.
+•⁠  ⁠Subtle cursor interactions.
+•⁠  ⁠Loading animation with the event logo.
+
+Animations should be smooth, intentional, and professional. Avoid excessive motion.
+
+13.⁠ ⁠Technical Requirements
+
+•⁠  ⁠Fully responsive desktop, tablet, and mobile layouts.
+•⁠  ⁠Functional navigation.
+•⁠  ⁠Working event detail pages or modals.
+•⁠  ⁠Functional registration workflow.
+•⁠  ⁠Dynamic countdown timer.
+•⁠  ⁠Interactive event schedule.
+•⁠  ⁠Reusable components.
+•⁠  ⁠Optimised images and animations.
+•⁠  ⁠Accessible colour contrast and typography.
+•⁠  ⁠Clean and maintainable code.
+
+14.⁠ ⁠Important Visual Instructions
+
+The final website must preserve the visual character of the supplied reference video.
+
+Specifically:
+
+•⁠  ⁠Maintain the black-and-white retro-futuristic aesthetic.
+•⁠  ⁠Use the same kind of bold, expressive typography.
+•⁠  ⁠Create floating, framed content sections.
+•⁠  ⁠Use abstract black shapes and technical illustrations.
+•⁠  ⁠Maintain generous whitespace.
+•⁠  ⁠Avoid standard dashboard-style layouts.
+•⁠  ⁠Avoid generic Bootstrap or Material UI appearances.
+•⁠  ⁠Make every section feel like part of one continuous creative experience.
+
+The final output should look like a premium international technology conference website designed by a high-end digital design agency.
+
+The priority is visual quality, originality, interaction design, and a strong technical-event identity. Do not simply create a standard college fest website.

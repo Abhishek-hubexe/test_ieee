@@ -1,0 +1,46 @@
+Build a modern, fully responsive single-page Event Website using React and Tailwind CSS (or clean HTML, CSS, and JavaScript). The site should be structured into 3 distinct, smoothly connected sections: **Intro**, **Event Flow**, and **Videos**.
+
+### Global Design & Navigation
+- **Visual Style:** [e.g., Sleek dark mode with electric blue accents / Clean minimal light mode with warm gradients]
+- **Typography:** Modern sans-serif pairing (e.g., Space Grotesk or Inter for headings, clean body font for readability).
+- **Navigation Bar:** A sticky, glassmorphic top navbar featuring the event logo/name on the left and smooth-scroll navigation links on the right (`Intro`, `Event Flow`, `Videos`), plus a responsive hamburger menu for mobile devices.
+- **Polish:** Subtle scroll-reveal animations, smooth hover states, and active section highlighting in the navbar as the user scrolls.
+
+---
+
+### Section 1: Intro Page (`#intro`)
+- **Layout:** Full-viewport (`100vh`) hero section with a [subtle animated gradient / dark-overlay background image] and centered or split-screen typography.
+- **Key Elements:**
+  - Event badge/tag (e.g., `[Annual Tech Fest 2026]` or `[Edition / Theme]`).
+  - Large, bold Event Title: `[Event Name]`.
+  - Short, punchy tagline and a 2–3 sentence overview describing what the event is about.
+  - Quick-info pills/badges displaying **Date:** `[Date]`, **Time:** `[Time]`, and **Venue:** `[Location / Online]`.
+  - Two action buttons: a primary CTA (`View Event Flow` scrolling to `#event-flow`) and a secondary CTA (`Watch Highlights` scrolling to `#videos` or `Register Now`).
+
+---
+
+### Section 2: Event Flow (`#event-flow`)
+- **Layout:** A clean, vertical chronological timeline (alternating left/right cards on desktop, stacked single-column timeline on mobile) with a glowing or accented center connector line.
+- **Timeline Card Details:** Each item in the event flow should include:
+  - **Timestamp** (e.g., `09:00 AM – 09:45 AM`)
+  - **Session/Segment Title** (e.g., `Opening Keynote`, `Panel Discussion`, `Live Demo`, `Closing Ceremony`)
+  - **Category/Phase Tag** (e.g., `Keynote`, `Workshop`, `Break`, `Networking`)
+  - **Short Description** (1–2 lines explaining what happens during this slot)
+  - **Speaker / Host Name** (optional placeholder)
+- **Interactivity:** Include subtle hover elevation on timeline cards and optional filter pills at the top (e.g., `All`, `Morning`, `Afternoon`) to quickly scan the schedule. Populate with 5–6 realistic placeholder sessions that I can easily edit in a single data array.
+
+---
+
+### Section 3: Event Videos (`#videos`)
+- **Layout:** A responsive media showcase featuring a **Featured Video** banner at the top (for the main aftermovie or teaser) followed by a 3-column responsive grid (2 columns on tablet, 1 on mobile) for individual session recordings or highlight reels.
+- **Video Cards:** Each card should display:
+  - A 16:9 thumbnail with a centered play-button overlay and a hover zoom effect.
+  - Video duration badge in the bottom-right corner.
+  - Video title and a brief 1-line caption below the thumbnail.
+- **Playback Experience:** Clicking any video card should open a clean, centered **video modal/lightbox** that plays an embedded YouTube/Vimeo iframe or HTML5 `<video>` player, with a close button and click-outside-to-dismiss functionality. Keep all video links and metadata inside a clean JSON/array structure so I can swap in my own URLs effortlessly.
+
+---
+
+### Footer & Code Structure
+- **Footer:** Minimalist footer containing the event name, organizer credits (`[Organizer Name]`), social/contact icon links, and a "Back to Top" button.
+- **Code Quality:** Keep all event data (intro text, timeline schedule array, video list array) clearly separated at the top of the code (or in a `data.js` file) with clear comments so I can update the content without touching the layout code.

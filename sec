@@ -1,0 +1,77 @@
+Act as a Principal Site Reliability Engineer (SRE) and Application Security Architect. Audit my entire codebase and refactor it so that the server, database, and AI integrations cannot crash, hang, or be abused under heavy load or malicious traffic.
+
+Apply the following hardening rules across all routes, middleware, database queries, and external API calls:
+
+1. Rate Limiting & Abuse Protection
+- Implement strict rate limiting on all API routes, authentication endpoints, and especially AI/LLM endpoints (per IP and per authenticated user).
+- Add payload size limits (e.g., max 1MB JSON body, max character limits on user prompts/inputs) to prevent memory exhaustion.
+- Configure strict CORS policies so only my trusted frontend domain(s) can call the backend APIs.
+
+2. Input Validation & Sanitization
+- Validate and sanitize every incoming request body, query parameter, and header using a strict schema validator (e.g., Zod, Joi, or Pydantic) before any business logic runs.
+- Reject malformed, oversized, or unexpected data types immediately with a clean 400 Bad Request response.
+- Ensure all database queries use parameterized statements or safe ORM methods to prevent injection attacks.
+
+3. Global Error Handling & Crash Prevention
+- Wrap all async route handlers, background jobs, and external API calls in try/catch blocks.
+- Add global process-level handlers for unhandled promise rejections and uncaught exceptions so a single failed request never crashes the entire server process.
+- Return safe, generic error messages to the client without exposing stack traces, internal file paths, or environment details.
+
+4. AI API & External Service Resilience
+- Add strict request timeouts (e.g., 15–30 seconds) and retry logic with exponential backoff to all external AI/LLM and third-party API calls so hanging requests do not tie up server threads.
+- Implement circuit breakers or graceful fallback responses if an external AI provider goes down or hits quota limits.
+- Set hard token/cost caps per request and per user session to prevent infinite loops or credit drainage.
+
+5. Database & Resource Management
+- Use connection pooling with strict max connection limits and idle timeouts so the database never runs out of connections under traffic spikes.
+- Add pagination and query limits to all list endpoints so a single query cannot fetch unbounded rows into memory.
+- Ensure all streams, file handles, and temporary resources are properly closed in `finally` blocks.
+
+6. Secrets & Security Headers
+- Verify that zero API keys, database URLs, or secrets are hardcoded or exposed to the client bundle; enforce `process.env` / server-side environment variables only.
+- Add standard security headers (such as Helmet / CSP / HSTS / X-Frame-Options) and disable server version fingerprinting.
+- Add a lightweight `/health` endpoint that checks server and database readiness for uptime monitoring.
+
+Output Format:
+1. First, list every vulnerability or crash risk you found in my current codebase, ranked by severity (Critical, High, Medium).
+2. Next, provide the exact, production-ready code changes file by file to fix all of them.
+
+
+Act as a Principal Security Architect and Chaos Engineering Lead. Perform an exhaustive, zero-trust security and resilience overhaul of this entire repository. Assume attackers will actively try to crash the server via memory exhaustion, CPU starvation, connection pool depletion, recursive AI loops, injection attacks, and credential theft.
+
+Refactor the codebase to enforce every single layer below:
+
+1. Multi-Tier Rate Limiting, Concurrency & Anti-DDoS Locks
+- Implement sliding-window rate limiting at three levels: global server limit, per-IP limit, and per-user/session limit (using Redis or an atomic in-memory store with automatic TTL cleanup to prevent memory leaks).
+- Add a global concurrency semaphore/queue so the server rejects excess requests with HTTP 503 (Service Unavailable) immediately when active connections exceed safe CPU/RAM thresholds, rather than crashing from overload.
+- Enforce strict request body limits (e.g., max 512KB JSON, max 10KB text inputs) and HTTP header size limits.
+- Lock down CORS to an explicit allowlist of production origins; deny wildcard `*` origins and block requests with missing/invalid `Origin` or `Host` headers on state-changing routes.
+
+2. Zero-Trust Input Validation & Anti-Injection
+- Enforce strict schema validation (rejecting unknown keys with `.strict()`) on every single API route, query string, webhook, and URL parameter.
+- Sanitize all user-supplied strings against XSS, prototype pollution (`__proto__`, `constructor`), path traversal (`../`), and NoSQL/SQL injection.
+- Enforce strict MIME-type and magic-byte verification on any file uploads; never trust client-provided filenames or content-type headers.
+
+3. Memory Leak Prevention & Process Self-Healing
+- Eliminate unbounded in-memory arrays, caches, or event listeners; enforce hard `maxItems` and TTL limits on every cache.
+- Add global `uncaughtException` and `unhandledRejection` handlers that log structured diagnostics without terminating the process on non-fatal errors, plus graceful `SIGTERM`/`SIGINT` shutdown hooks that drain active connections cleanly.
+- Enforce strict query timeouts on all database calls (e.g., 5-second statement timeout) so a slow query can never lock up the connection pool.
+
+4. AI / LLM Endpoint Bulletproofing & Cost Circuit Breakers
+- Enforce hard `max_tokens` limits, input character caps, and per-user daily/hourly token quotas on all AI endpoints.
+- Wrap all AI provider SDK calls with `AbortController` hard timeouts (e.g., 20 seconds), exponential backoff with jitter, and a circuit breaker that trips open after 5 consecutive failures.
+- Add prompt-injection guardrails: separate system instructions from untrusted user input, strip control characters, and prevent AI outputs from directly executing code, shell commands, or raw database queries.
+
+5. Authentication, Session & Secret Hardening
+- Audit the entire codebase and `.gitignore` to ensure zero hardcoded secrets, API keys, or tokens exist anywhere in source files or client-side bundles.
+- Enforce short-lived JWTs/sessions, `HttpOnly`, `Secure`, `SameSite=Strict` cookies, CSRF protection on mutations, and constant-time comparison for secret/webhook signature verification.
+- Strip all verbose stack traces, framework headers (`X-Powered-By`), and internal error codes from production responses.
+
+6. Observability & Fail-Safe Endpoints
+- Add a `/healthz` liveness probe and `/readyz` readiness probe (checking DB/Redis connectivity) with strict timeouts.
+- Implement structured JSON logging with automatic redaction of passwords, API keys, authorization headers, and PII.
+
+Execution Instructions:
+1. Audit the entire repository first and output a **Threat & Collapse Risk Matrix** listing every vulnerability, unhandled edge case, and resource bottleneck found.
+2. Refactor and output the complete, production-ready code for every affected file—do not leave placeholders, `TODO` comments, or partial snippets.
+
