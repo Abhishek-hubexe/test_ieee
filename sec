@@ -75,3 +75,31 @@ Execution Instructions:
 1. Audit the entire repository first and output a **Threat & Collapse Risk Matrix** listing every vulnerability, unhandled edge case, and resource bottleneck found.
 2. Refactor and output the complete, production-ready code for every affected file—do not leave placeholders, `TODO` comments, or partial snippets.
 
+Rotate Exposed Keys and Lock the Repo
+10 min
+Audit your entire repository and commit history for any .env files, database strings, or API keys. Revoke and regenerate any secret that was ever committed, move all secrets into your hosting platform's environment variables, and make the repository private if the challenge allows it.
+Verification: Search your repo on GitHub for terms like key, secret, password, and mongodb/postgres and confirm zero live credentials appear.
+
+2
+Put Cloudflare in Front of Your Site
+10 min
+Route your domain through Cloudflare's free tier (with the orange cloud proxy enabled). Enable "Bot Fight Mode" and set up a basic WAF rule to block obvious automated traffic and absorb HTTP floods before they ever reach your server.
+Verification: Run a DNS lookup on your domain and confirm it resolves to Cloudflare IP addresses rather than your origin server's IP.
+
+3
+Add Rate Limiting and Payload Size Limits
+15 min
+Configure strict rate limiting on every API route (for example, max 60 requests per minute per IP, and max 5 per minute on login or heavy routes). Cap incoming JSON/body sizes (e.g., 100kb or 1mb) and set strict request timeouts so slow or giant requests are dropped immediately.
+Verification: Send rapid repeated requests to an API endpoint from your terminal and confirm the server returns an HTTP 429 Too Many Requests status.
+
+4
+Harden Input Validation and Error Handling
+15 min
+Ensure every backend route validates incoming data types strictly, uses parameterized database queries to block injection, and is wrapped in a global error handler so a bad request returns a clean 400 or 500 response instead of crashing the server process.
+Verification: Send a malformed JSON payload and an empty body to your main POST endpoints and confirm the server stays online and returns a clean error message.
+
+5
+Verify Server-Side Auth and Spending Caps
+10 min
+Check that every sensitive route verifies the user's session/role on the backend, not just the frontend. Set hard billing/usage caps on your hosting provider and any third-party APIs so a traffic spike cannot run up a surprise bill.
+Verification: Attempt to call a protected endpoint directly using curl or Postman without a valid auth token and confirm it returns 401 Unauthorized or 403 Forbidden.

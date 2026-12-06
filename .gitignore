@@ -6,6 +6,7 @@ site-config.json
 site-config.json.tmp.*
 videos/
 .pass-secret
+.admin-passcode
 .env
 .env.*
 .DS_Store

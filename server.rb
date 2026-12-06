@@ -9,19 +9,52 @@ require "securerandom"
 require "openssl"
 require "time"
 require "uri"
+require "net/http"
 require "fileutils"
 
 ROOT_DIR = File.expand_path(__dir__)
+
+def load_dotenv(path)
+  return unless File.file?(path)
+
+  begin
+    File.chmod(0o600, path)
+  rescue StandardError
+    nil
+  end
+
+  File.readlines(path, encoding: "UTF-8").each do |line|
+    clean = line.strip
+    next if clean.empty? || clean.start_with?("#")
+    next unless (m = clean.match(/\A([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\z/))
+
+    key = m[1]
+    val = m[2].strip
+    if (val.start_with?("\"") && val.end_with?("\"")) || (val.start_with?("'") && val.end_with?("'"))
+      val = val[1...-1]
+    end
+    ENV[key] = val if ENV[key].to_s.empty? && !val.empty?
+  end
+rescue StandardError
+  nil
+end
+
+load_dotenv(File.join(ROOT_DIR, ".env"))
+
 DATA_FILE = File.join(ROOT_DIR, "enrollments.json")
 LINKS_FILE = File.join(ROOT_DIR, "links.json")
 CONFIG_FILE = File.join(ROOT_DIR, "site-config.json")
 SECRET_FILE = File.join(ROOT_DIR, ".pass-secret")
+ADMIN_PASS_FILE = File.join(ROOT_DIR, ".admin-passcode")
 VIDEOS_DIR = File.join(ROOT_DIR, "videos")
 PORT = Integer(ENV.fetch("PORT", "8080"))
-ADMIN_PASSCODE = ENV.fetch("ADMIN_PASSCODE", "VULCAN-ADMIN-2026")
 PASS_TTL_SECONDS = 10 * 24 * 60 * 60 # 10-day ticket validity
+SUPABASE_URL = ENV.fetch("SUPABASE_URL", "").strip.chomp("/")
+SUPABASE_SECRET_KEY = ENV.fetch("SUPABASE_SERVICE_ROLE_KEY", ENV.fetch("SUPABASE_SECRET_KEY", "")).strip
 
 # Resource & Security Bounds
+MAX_URI_BYTES = 4096
+MAX_HEADERS_BYTES = 16 * 1024
 MAX_JSON_BODY_BYTES = 16 * 1024 # 16 KB hard limit for public/auth API JSON payloads
 MAX_CONFIG_BODY_BYTES = 128 * 1024 # 128 KB hard limit for admin CMS config
 MAX_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024 # 50 MB hard cap for video uploads
@@ -31,17 +64,29 @@ SESSION_TTL_SECONDS = 3600 # 1 hour
 MAX_ACTIVE_SESSIONS = 50
 RATE_BUCKET_MAX_KEYS = 2000
 
-ALLOWED_ORIGINS = [
+EXTRA_ORIGINS = ENV.fetch("PUBLIC_ORIGIN", ENV.fetch("ALLOWED_ORIGINS", ""))
+                   .split(",")
+                   .map(&:strip)
+                   .reject(&:empty?)
+
+ALLOWED_ORIGINS = ([
   "http://localhost:#{PORT}",
   "http://127.0.0.1:#{PORT}",
   "http://[::1]:#{PORT}"
-].freeze
+] + EXTRA_ORIGINS).uniq.freeze
 
-ALLOWED_HOSTS = [
+EXTRA_HOSTS = EXTRA_ORIGINS.map do |o|
+  u = URI.parse(o)
+  u.host ? (u.port == u.default_port ? u.host.downcase : "#{u.host.downcase}:#{u.port}") : nil
+rescue URI::InvalidURIError
+  nil
+end.compact
+
+ALLOWED_HOSTS = ([
   "localhost:#{PORT}",
   "127.0.0.1:#{PORT}",
   "[::1]:#{PORT}"
-].freeze
+] + EXTRA_HOSTS).uniq.freeze
 
 PUBLIC_STATIC_FILES = {
   "/" => { file: "index.html", type: "text/html; charset=utf-8" },
@@ -110,13 +155,31 @@ $active_requests = 0
 # -----------------------------------------------------------------------------
 # Structured Redacted JSON Logging
 # -----------------------------------------------------------------------------
-REDACTED_KEYS = %w[passcode password token authorization cookie secret api_key].freeze
+REDACTED_KEY_RE = /(pass|secret|token|cookie|auth|api_?key|gemini|service_role|credential)/i.freeze
+SECRET_VALUE_RE = /\b(sb_secret_[A-Za-z0-9_-]+|AQ\.[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b/.freeze
+
+def scrub_secret_text(str)
+  out = str.to_s.gsub(SECRET_VALUE_RE, "[REDACTED]")
+  [SUPABASE_SECRET_KEY, ENV["GEMINI_API_KEY"].to_s].each do |sec|
+    out = out.gsub(sec, "[REDACTED]") unless sec.empty?
+  end
+  out
+end
 
 def redact_hash(obj)
+  return scrub_secret_text(obj) if obj.is_a?(String)
   return obj unless obj.is_a?(Hash)
 
   obj.each_with_object({}) do |(k, v), acc|
-    acc[k] = REDACTED_KEYS.include?(k.to_s.downcase) ? "[REDACTED]" : v
+    if k.to_s.match?(REDACTED_KEY_RE)
+      acc[k] = "[REDACTED]"
+    elsif v.is_a?(Hash)
+      acc[k] = redact_hash(v)
+    elsif v.is_a?(String)
+      acc[k] = scrub_secret_text(v)
+    else
+      acc[k] = v
+    end
   end
 end
 
@@ -133,23 +196,29 @@ rescue StandardError
 end
 
 # -----------------------------------------------------------------------------
-# 10-Day Cryptographic Arena Pass Signing (HMAC-SHA256)
+# Secret File Bootstrap (Zero Hardcoded Credentials in Code)
 # -----------------------------------------------------------------------------
-def load_or_create_pass_secret
-  env_secret = ENV["PASS_SIGNING_SECRET"].to_s.strip
-  return env_secret unless env_secret.empty?
+def load_or_create_secret_file(env_key, file_path, hex_bytes: 32)
+  env_val = ENV[env_key].to_s.strip
+  return env_val unless env_val.empty?
 
-  if File.exist?(SECRET_FILE)
-    existing = File.read(SECRET_FILE, encoding: "UTF-8").strip
+  if File.exist?(file_path)
+    begin
+      File.chmod(0o600, file_path)
+    rescue StandardError
+      nil
+    end
+    existing = File.read(file_path, encoding: "UTF-8").strip
     return existing unless existing.empty?
   end
 
-  generated = SecureRandom.hex(32)
-  File.open(SECRET_FILE, "w", 0o600, encoding: "UTF-8") { |f| f.write(generated) }
+  generated = SecureRandom.hex(hex_bytes)
+  File.open(file_path, "w", 0o600, encoding: "UTF-8") { |f| f.write(generated) }
   generated
 end
 
-PASS_SIGNING_SECRET = load_or_create_pass_secret
+PASS_SIGNING_SECRET = load_or_create_secret_file("PASS_SIGNING_SECRET", SECRET_FILE, hex_bytes: 32)
+ADMIN_PASSCODE = load_or_create_secret_file("ADMIN_PASSCODE", ADMIN_PASS_FILE, hex_bytes: 16)
 
 def compute_pass_hmac(enrollment_id, exp_unix)
   OpenSSL::HMAC.hexdigest("SHA256", PASS_SIGNING_SECRET, "#{enrollment_id}|#{exp_unix}")[0, 24]
@@ -193,6 +262,8 @@ def apply_security_headers(res, is_html: false, allow_camera: false)
   res["X-Content-Type-Options"] = "nosniff"
   res["X-Frame-Options"] = "DENY"
   res["Referrer-Policy"] = "no-referrer"
+  res["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+  res["X-Permitted-Cross-Domain-Policies"] = "none"
   res["Permissions-Policy"] = allow_camera ? "camera=(self), microphone=(), geolocation=()" : "camera=(), microphone=(), geolocation=()"
   res["Cross-Origin-Opener-Policy"] = "same-origin"
   res["Cross-Origin-Resource-Policy"] = "same-origin"
@@ -288,7 +359,19 @@ def with_concurrency_and_errors(req, res)
     acquired = true
   end
 
+  if req.unparsed_uri.to_s.bytesize > MAX_URI_BYTES
+    return json_response(req, res, 414, { ok: false, error: "Request URI too long" })
+  end
+
+  header_bytes = req.raw_header.sum { |line| line.to_s.bytesize }
+  if header_bytes > MAX_HEADERS_BYTES
+    return json_response(req, res, 431, { ok: false, error: "Request headers exceed limit" })
+  end
+
   if req.request_method == "OPTIONS"
+    unless valid_origin_and_host?(req)
+      return json_response(req, res, 403, { ok: false, error: "Forbidden origin or host" })
+    end
     apply_security_headers(res)
     apply_cors_headers(req, res)
     res.status = 204
@@ -348,8 +431,179 @@ rescue JSON::ParserError
 end
 
 # -----------------------------------------------------------------------------
-# Atomic JSON Store Persistence (Mutex + Tempfile + Rename)
+# Supabase PostgREST Client & Atomic JSON Fallback Persistence
 # -----------------------------------------------------------------------------
+SETTINGS_CACHE_TTL = 5
+SETTINGS_CACHE = {
+  "links" => { ts: 0, value: nil },
+  "site_config" => { ts: 0, value: nil }
+}.freeze
+
+CB_MUTEX = Mutex.new
+CB_STATE = { failures: 0, open_until: 0.0 }
+CB_FAILURE_THRESHOLD = 5
+CB_COOLDOWN_SECONDS = 30
+
+def supabase_enabled?
+  !SUPABASE_URL.empty? && !SUPABASE_SECRET_KEY.empty?
+end
+
+def circuit_open?
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  CB_MUTEX.synchronize { CB_STATE[:open_until] > now }
+end
+
+def record_cb_success
+  CB_MUTEX.synchronize do
+    CB_STATE[:failures] = 0
+    CB_STATE[:open_until] = 0.0
+  end
+end
+
+def record_cb_failure
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  CB_MUTEX.synchronize do
+    CB_STATE[:failures] += 1
+    if CB_STATE[:failures] >= CB_FAILURE_THRESHOLD
+      CB_STATE[:open_until] = now + CB_COOLDOWN_SECONDS
+      log_event("warn", "supabase_circuit_opened", { cooldown_sec: CB_COOLDOWN_SECONDS })
+    end
+  end
+end
+
+def supabase_request(method, path, payload = nil, prefer: nil)
+  return nil unless supabase_enabled?
+  return nil if circuit_open?
+
+  uri = URI.parse("#{SUPABASE_URL}#{path}")
+  klass = {
+    "GET" => Net::HTTP::Get,
+    "POST" => Net::HTTP::Post,
+    "PATCH" => Net::HTTP::Patch,
+    "DELETE" => Net::HTTP::Delete
+  }[method]
+  return nil unless klass
+
+  max_attempts = method == "GET" ? 2 : 1
+  attempt = 0
+
+  while attempt < max_attempts
+    attempt += 1
+    begin
+      res = Net::HTTP.start(
+        uri.host,
+        uri.port,
+        use_ssl: uri.scheme == "https",
+        open_timeout: 4,
+        read_timeout: 5
+      ) do |http|
+        req = klass.new(uri.request_uri)
+        req["apikey"] = SUPABASE_SECRET_KEY
+        req["Authorization"] = "Bearer #{SUPABASE_SECRET_KEY}" unless SUPABASE_SECRET_KEY.start_with?("sb_secret_")
+        req["Accept"] = "application/json"
+        req["Content-Type"] = "application/json" if payload
+        req["Prefer"] = prefer if prefer
+        req.body = JSON.generate(payload) if payload
+        http.request(req)
+      end
+
+      if res.is_a?(Net::HTTPSuccess)
+        record_cb_success
+        return res.body.to_s.strip.empty? ? {} : JSON.parse(res.body)
+      end
+
+      if res.code.to_i >= 500 && attempt < max_attempts
+        sleep(0.15 + rand * 0.15)
+        next
+      end
+
+      record_cb_failure if res.code.to_i >= 500
+      return nil
+    rescue StandardError => e
+      if attempt < max_attempts
+        sleep(0.15 + rand * 0.15)
+        next
+      end
+      record_cb_failure
+      log_event("warn", "supabase_request_failed", { method: method, path: path, error_class: e.class.name })
+      return nil
+    end
+  end
+  nil
+end
+
+def enrollment_to_row(r)
+  {
+    "enrollment_id" => r["enrollmentId"],
+    "full_name" => r["fullName"],
+    "email" => r["email"],
+    "phone" => r["phone"],
+    "college" => r["college"] || "Host Campus",
+    "department" => r["department"],
+    "year" => r["year"],
+    "event_id" => r["eventId"],
+    "event_title" => r["eventTitle"],
+    "team_name" => r["teamName"],
+    "team_members" => r["teamMembers"].to_s,
+    "other_members" => r["otherMembers"].is_a?(Array) ? r["otherMembers"] : [],
+    "status" => r["status"] || "Enrolled",
+    "submitted_at" => r["submittedAt"],
+    "expires_at" => r["expiresAt"],
+    "qr_token" => r["qrToken"],
+    "checked_in_at" => r["checkedInAt"]
+  }
+end
+
+def row_to_enrollment(row)
+  out = {
+    "enrollmentId" => row["enrollment_id"],
+    "fullName" => row["full_name"],
+    "email" => row["email"],
+    "phone" => row["phone"],
+    "college" => row["college"] || "Host Campus",
+    "department" => row["department"],
+    "year" => row["year"],
+    "eventId" => row["event_id"],
+    "eventTitle" => row["event_title"],
+    "teamName" => row["team_name"],
+    "teamMembers" => row["team_members"].to_s,
+    "otherMembers" => row["other_members"].is_a?(Array) ? row["other_members"] : [],
+    "status" => row["status"] || "Enrolled",
+    "submittedAt" => row["submitted_at"],
+    "expiresAt" => row["expires_at"],
+    "qrToken" => row["qr_token"]
+  }
+  out["checkedInAt"] = row["checked_in_at"] if row["checked_in_at"]
+  out
+end
+
+def upsert_enrollment_supabase(record)
+  return false unless supabase_enabled? && record.is_a?(Hash)
+
+  res = supabase_request(
+    "POST",
+    "/rest/v1/enrollments?on_conflict=enrollment_id",
+    enrollment_to_row(record),
+    prefer: "resolution=merge-duplicates,return=minimal"
+  )
+  !res.nil?
+end
+
+def delete_enrollment_supabase(id)
+  return false unless supabase_enabled? && id
+
+  res = supabase_request("DELETE", "/rest/v1/enrollments?enrollment_id=eq.#{URI.encode_www_form_component(id)}")
+  !res.nil?
+end
+
+def supabase_connection_status
+  return "not_configured" if SUPABASE_URL.empty?
+  return "missing_service_role_key" if SUPABASE_SECRET_KEY.empty?
+
+  res = supabase_request("GET", "/rest/v1/site_settings?select=key&limit=1")
+  res ? "connected" : "unreachable"
+end
+
 def read_json_file(path, fallback)
   return fallback.dup unless File.exist?(path)
 
@@ -375,6 +629,13 @@ ensure
 end
 
 def read_enrollments
+  if supabase_enabled?
+    rows = supabase_request("GET", "/rest/v1/enrollments?select=*&order=submitted_at.desc&limit=500")
+    if rows.is_a?(Array)
+      mapped = rows.map { |r| row_to_enrollment(r) }
+      return mapped
+    end
+  end
   read_json_file(DATA_FILE, [])
 end
 
@@ -382,13 +643,48 @@ def write_enrollments(list)
   atomic_write_json(DATA_FILE, list)
 end
 
+def read_setting_cached(key)
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  entry = SETTINGS_CACHE[key]
+  if entry && !entry[:value].nil? && (now - entry[:ts]) < SETTINGS_CACHE_TTL
+    return entry[:value]
+  end
+
+  if supabase_enabled?
+    rows = supabase_request("GET", "/rest/v1/site_settings?key=eq.#{URI.encode_www_form_component(key)}&select=value")
+    if rows.is_a?(Array) && rows.first.is_a?(Hash) && rows.first["value"].is_a?(Hash)
+      SETTINGS_CACHE[key][:value] = rows.first["value"]
+      SETTINGS_CACHE[key][:ts] = now
+      return rows.first["value"]
+    end
+  end
+  nil
+end
+
+def write_setting_remote(key, hash_val)
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  SETTINGS_CACHE[key][:value] = hash_val
+  SETTINGS_CACHE[key][:ts] = now
+  return false unless supabase_enabled?
+
+  res = supabase_request(
+    "POST",
+    "/rest/v1/site_settings?on_conflict=key",
+    { "key" => key, "value" => hash_val, "updated_at" => Time.now.utc.iso8601 },
+    prefer: "resolution=merge-duplicates,return=minimal"
+  )
+  !res.nil?
+end
+
 def read_links
-  stored = read_json_file(LINKS_FILE, {})
+  remote = read_setting_cached("links")
+  stored = remote.is_a?(Hash) ? remote : read_json_file(LINKS_FILE, {})
   DEFAULT_LINKS.merge(stored.slice(*DEFAULT_LINKS.keys))
 end
 
 def write_links(links)
   atomic_write_json(LINKS_FILE, links)
+  write_setting_remote("links", links)
 end
 
 def valid_http_url?(val)
@@ -402,11 +698,15 @@ rescue URI::InvalidURIError
 end
 
 def read_site_config
+  remote = read_setting_cached("site_config")
+  return remote if remote.is_a?(Hash)
+
   read_json_file(CONFIG_FILE, {})
 end
 
 def write_site_config(cfg)
   atomic_write_json(CONFIG_FILE, cfg)
+  write_setting_remote("site_config", cfg)
 end
 
 def active_event_map
@@ -517,7 +817,16 @@ def authorized_admin?(req, require_csrf: false)
     return false unless constant_time_equal?(csrf_hdr, session[:csrf])
   end
 
+  if rate_limited?("admin_session:#{token[0, 16]}", limit: 120, window_sec: 60)
+    return false
+  end
+
   true
+end
+
+def session_cookie_attrs(req, max_age:)
+  secure_flag = req["X-Forwarded-Proto"].to_s.downcase == "https" || req.ssl? ? "; Secure" : ""
+  "Path=/; HttpOnly; SameSite=Strict; Max-Age=#{max_age}#{secure_flag}"
 end
 
 # -----------------------------------------------------------------------------
@@ -531,21 +840,33 @@ server = WEBrick::HTTPServer.new(
   AccessLog: []
 )
 
-# Health Liveness Probe
-server.mount_proc "/healthz" do |req, res|
+# Health Liveness Probe (/healthz & /health)
+health_handler = proc do |req, res|
   with_concurrency_and_errors(req, res) do
-    json_response(req, res, 200, { ok: true, status: "alive" })
+    ip = client_ip(req)
+    if rate_limited?("health:#{ip}", limit: 120, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+    end
+    json_response(req, res, 200, { ok: true, status: "alive", circuitBreakerOpen: circuit_open? })
   end
 end
 
-# Readiness Probe (Verifies data directory / file store accessibility)
+server.mount_proc "/healthz", &health_handler
+server.mount_proc "/health", &health_handler
+
+# Readiness Probe (Verifies data directory / Supabase connectivity)
 server.mount_proc "/readyz" do |req, res|
   with_concurrency_and_errors(req, res) do
+    ip = client_ip(req)
+    if rate_limited?("health:#{ip}", limit: 60, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
+    end
     ready = File.writable?(ROOT_DIR) && (!File.exist?(DATA_FILE) || File.writable?(DATA_FILE))
+    sb_status = supabase_connection_status
     if ready
-      json_response(req, res, 200, { ok: true, status: "ready" })
+      json_response(req, res, 200, { ok: true, status: "ready", supabase: sb_status, circuitBreakerOpen: circuit_open? })
     else
-      json_response(req, res, 503, { ok: false, status: "not_ready" })
+      json_response(req, res, 503, { ok: false, status: "not_ready", supabase: sb_status })
     end
   end
 end
@@ -663,6 +984,7 @@ server.mount_proc "/api/enroll" do |req, res|
         }
         list.unshift(record)
         write_enrollments(list)
+        upsert_enrollment_supabase(record)
       end
     end
 
@@ -683,8 +1005,9 @@ server.mount_proc "/api/admin/login" do |req, res|
     end
 
     ip = client_ip(req)
-    if rate_limited?("admin_login:#{ip}", limit: 8, window_sec: 300)
-      next json_response(req, res, 429, { ok: false, error: "Too many login attempts. Try again in 5 minutes." })
+    if rate_limited?("admin_login_1m:#{ip}", limit: 5, window_sec: 60) ||
+       rate_limited?("admin_login_15m:#{ip}", limit: 15, window_sec: 900)
+      next json_response(req, res, 429, { ok: false, error: "Too many login attempts. Try again shortly." })
     end
 
     body, err_msg, err_code = parse_strict_json(req, allowed_keys: %w[passcode])
@@ -697,7 +1020,7 @@ server.mount_proc "/api/admin/login" do |req, res|
     end
 
     token, csrf = create_admin_session
-    res["Set-Cookie"] = "vulcan_admin_session=#{token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=#{SESSION_TTL_SECONDS}"
+    res["Set-Cookie"] = "vulcan_admin_session=#{token}; #{session_cookie_attrs(req, max_age: SESSION_TTL_SECONDS)}"
     log_event("info", "admin_login_success", { ip: ip })
     json_response(req, res, 200, { ok: true, csrfToken: csrf })
   end
@@ -708,6 +1031,11 @@ server.mount_proc "/api/admin/session" do |req, res|
   with_concurrency_and_errors(req, res) do
     unless req.request_method == "GET"
       next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("admin_api:#{ip}", limit: 120, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Rate limit exceeded" })
     end
 
     token = extract_session_token(req)
@@ -735,7 +1063,7 @@ server.mount_proc "/api/admin/logout" do |req, res|
       token = extract_session_token(req)
       SESSION_MUTEX.synchronize { ACTIVE_SESSIONS.delete(token) }
     end
-    res["Set-Cookie"] = "vulcan_admin_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    res["Set-Cookie"] = "vulcan_admin_session=; #{session_cookie_attrs(req, max_age: 0)}"
     json_response(req, res, 200, { ok: true })
   end
 end
@@ -800,6 +1128,7 @@ class AdminEnrollmentsServlet < WEBrick::HTTPServlet::AbstractServlet
           item["status"] = status
           updated = item
           write_enrollments(list)
+          upsert_enrollment_supabase(updated)
         end
       end
 
@@ -834,7 +1163,10 @@ class AdminEnrollmentsServlet < WEBrick::HTTPServlet::AbstractServlet
         before = list.length
         list.reject! { |r| r["enrollmentId"] == id }
         removed = list.length < before
-        write_enrollments(list) if removed
+        if removed
+          write_enrollments(list)
+          delete_enrollment_supabase(id)
+        end
       end
 
       if removed
@@ -922,6 +1254,7 @@ server.mount_proc "/api/admin/verify-qr" do |req, res|
             item["status"] = "Checked In"
             item["checkedInAt"] = Time.now.utc.iso8601
             write_enrollments(list)
+            upsert_enrollment_supabase(item)
             result_verdict = "granted"
           else
             result_verdict = "valid_pending_checkin"
@@ -949,11 +1282,16 @@ server.mount_proc "/api/admin/verify-qr" do |req, res|
   end
 end
 
-# Public Contact & Social Links Endpoint (Read-Only)
+# Public Contact & Social Links Endpoint (Read-Only + Rate Limited)
 server.mount_proc "/api/links" do |req, res|
   with_concurrency_and_errors(req, res) do
     unless req.request_method == "GET"
       next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("public_read:#{ip}", limit: 60, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Too many requests" })
     end
 
     links = LINKS_MUTEX.synchronize { read_links }
@@ -1026,11 +1364,16 @@ server.mount_proc "/api/admin/links" do |req, res|
   end
 end
 
-# Public Site Configuration Endpoint (Read-Only)
+# Public Site Configuration Endpoint (Read-Only + Rate Limited)
 server.mount_proc "/api/site-config" do |req, res|
   with_concurrency_and_errors(req, res) do
     unless req.request_method == "GET"
       next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("public_read:#{ip}", limit: 60, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Too many requests" })
     end
 
     cfg = CONFIG_MUTEX.synchronize { read_site_config }
@@ -1132,7 +1475,8 @@ server.mount_proc "/" do |req, res|
     end
 
     clean_path = req.path.to_s
-    if clean_path.include?("..") || clean_path.include?("\x00")
+    raw_uri_path = req.unparsed_uri.to_s.split("?", 2).first.to_s
+    if clean_path.include?("..") || clean_path.include?("\\") || clean_path.include?("\x00") || raw_uri_path.match?(/%2e|%5c/i)
       res.status = 403
       apply_security_headers(res)
       res.body = "Forbidden"
@@ -1186,7 +1530,11 @@ server.mount_proc "/" do |req, res|
 
     entry = PUBLIC_STATIC_FILES[clean_path]
     unless entry
-      status_code = clean_path.end_with?(".json", ".rb") || clean_path.start_with?("/.") || %w[/1 /design /sec /introx].include?(clean_path) ? 403 : 404
+      forbidden = clean_path.end_with?(".json", ".rb", ".env", ".key", ".pem", ".sql", ".bak", ".yml", ".yaml") ||
+                  clean_path.start_with?("/.") ||
+                  clean_path.include?("/.") ||
+                  %w[/1 /design /sec /introx].include?(clean_path)
+      status_code = forbidden ? 403 : 404
       res.status = status_code
       res["Content-Type"] = "text/plain; charset=utf-8"
       apply_security_headers(res)
@@ -1216,5 +1564,5 @@ Thread.report_on_exception = false
 trap("INT") { log_event("info", "server_shutdown", { signal: "INT" }); server.shutdown }
 trap("TERM") { log_event("info", "server_shutdown", { signal: "TERM" }); server.shutdown }
 
-log_event("info", "server_started", { port: PORT })
+log_event("info", "server_started", { port: PORT, supabase: supabase_connection_status })
 server.start
