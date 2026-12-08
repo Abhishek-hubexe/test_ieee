@@ -189,7 +189,7 @@
       skipped = false;
     }
 
-    if (!forceReplay && (reduced || skipped)) {
+    if (!forceReplay && skipped) {
       overlay.hidden = true;
       document.body.classList.remove("intro-active");
       document.querySelectorAll("#home .reveal, #home .reveal-text").forEach((el) => {
@@ -2703,10 +2703,10 @@
     countdownInterval = setInterval(update, 1000);
   }
 
-  async function syncRemoteData() {
+  async function syncRemoteData(attempt = 1) {
     if (typeof fetch !== "function" || typeof AbortController !== "function") return;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 12000);
     try {
       const [cfgRes, linksRes] = await Promise.all([
         fetch("/api/site-config", { credentials: "same-origin", signal: controller.signal }),
@@ -2727,7 +2727,9 @@
         }
       }
     } catch (_) {
-      // Keep defaults gracefully
+      if (attempt < 2) {
+        setTimeout(() => syncRemoteData(attempt + 1), 1200);
+      }
     } finally {
       clearTimeout(timer);
     }
