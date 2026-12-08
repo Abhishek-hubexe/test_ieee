@@ -363,7 +363,6 @@
       { key: "registrationUrl", label: "Register", code: "REG" },
       { key: "googleMaps", label: "Location Map", code: "MAP" },
       { key: "github", label: "GitHub", code: "GH" },
-      { key: "x", label: "X / Twitter", code: "X" },
     ];
 
     const socialsEl = document.getElementById("footer-socials");
@@ -2067,7 +2066,6 @@
         { label: "Event Registration Page", href: safeExternalUrl(activeLinks.registrationUrl) },
         { label: "Location Map", href: safeExternalUrl(activeLinks.googleMaps) },
         { label: "GitHub", href: safeExternalUrl(activeLinks.github) },
-        { label: "X / Twitter", href: safeExternalUrl(activeLinks.x) },
         {
           label: `Email: ${activeLinks.contactEmail || ""}`,
           href: activeLinks.contactEmail ? `mailto:${activeLinks.contactEmail}` : "",
