@@ -228,24 +228,111 @@
     });
   }
 
-  function exportCsv() {
+  function buildDocumentedSheetRows() {
     const rows = getFilteredEnrollments();
-    const headers = ["Enrollment ID", "Lead Name", "Email", "Phone", "Department", "Year", "Event", "Team Name", "Team Size", "Other Members", "Status", "Submitted At"];
-    const lines = [headers.join(",")].concat(
-      rows.map((r) => {
-        const othersText = Array.isArray(r.otherMembers) && r.otherMembers.length
-          ? r.otherMembers.map((m) => `${m.fullName} (${m.department}, ${m.year}, ${m.phone})`).join("; ")
-          : "None";
-        return [r.enrollmentId, r.fullName, r.email, r.phone, r.department, r.year, r.eventTitle, r.teamName, r.teamMembers, othersText, r.status, r.submittedAt]
-          .map(sanitizeCsvCell)
-          .join(",");
-      })
+    const headers = [
+      "Pass ID",
+      "Status",
+      "Lead Name",
+      "Email",
+      "Phone",
+      "College",
+      "Department",
+      "Year",
+      "Event ID",
+      "Event Title",
+      "Team Name",
+      "Team Size",
+      "Co-Participants",
+      "Submitted At",
+      "Valid Until (10 Days)",
+      "Checked In At",
+      "QR Verification Token",
+    ];
+    const dataRows = rows.map((r) => {
+      const othersText = Array.isArray(r.otherMembers) && r.otherMembers.length
+        ? r.otherMembers.map((m, i) => `M${i + 2}: ${m.fullName} (${m.department}, ${m.year}, ${m.phone})`).join("; ")
+        : "Solo / Lead Only";
+      return [
+        r.enrollmentId || "",
+        r.status || "Enrolled",
+        r.fullName || "",
+        r.email || "",
+        r.phone || "",
+        r.college || "",
+        r.department || "",
+        r.year || "",
+        r.eventId || "",
+        r.eventTitle || "",
+        r.teamName || "",
+        r.teamMembers || "1",
+        othersText,
+        r.submittedAt || "",
+        r.expiresAt || "",
+        r.checkedInAt || "",
+        r.qrToken || "",
+      ];
+    });
+    return { headers, dataRows };
+  }
+
+  function exportCsv() {
+    const { headers, dataRows } = buildDocumentedSheetRows();
+    const lines = [headers.map(sanitizeCsvCell).join(",")].concat(
+      dataRows.map((row) => row.map(sanitizeCsvCell).join(","))
     );
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = "vulcan26-registrations.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportExcel() {
+    const { headers, dataRows } = buildDocumentedSheetRows();
+    const escXml = (v) => {
+      const raw = String(v ?? "");
+      const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
+      return safe
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    };
+    const headerCells = headers
+      .map((h) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${escXml(h)}</Data></Cell>`)
+      .join("");
+    const bodyRows = dataRows
+      .map((row) => `<Row>${row.map((c) => `<Cell><Data ss:Type="String">${escXml(c)}</Data></Cell>`).join("")}</Row>`)
+      .join("\n");
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="hdr">
+   <Font ss:Bold="1" ss:Color="#F2F0E9"/>
+   <Interior ss:Color="#080808" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>
+ <Worksheet ss:Name="VULCAN 26 Registrations">
+  <Table>
+   <Row>${headerCells}</Row>
+   ${bodyRows}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+
+    const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vulcan26-registrations.xls";
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -907,6 +994,7 @@
       fetchLinks();
     });
     document.getElementById("btn-refresh-enquiries")?.addEventListener("click", fetchEnquiries);
+    document.getElementById("btn-export-excel")?.addEventListener("click", exportExcel);
     document.getElementById("btn-export-csv")?.addEventListener("click", exportCsv);
     document.getElementById("btn-logout")?.addEventListener("click", async () => {
       try {

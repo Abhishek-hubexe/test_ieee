@@ -4,6 +4,8 @@
 .admin-passcode
 enrollments.json
 enrollments.json.tmp.*
+registrations-sheet.csv
+registrations-sheet.csv.tmp.*
 links.json
 links.json.tmp.*
 site-config.json

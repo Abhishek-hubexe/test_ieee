@@ -952,6 +952,38 @@ async function handleRequest(request) {
 
       const cfgSnapshot = (await readSetting("site_config")) || {};
       const passEmail = await deliverPassEmail(record, cfgSnapshot);
+      const sheetWebhook = (process.env.EXCEL_WEBHOOK_URL || process.env.GOOGLE_SHEETS_WEBHOOK_URL || "").trim();
+      if (sheetWebhook) {
+        const coText = Array.isArray(record.otherMembers) && record.otherMembers.length
+          ? record.otherMembers.map((m, i) => `M${i + 2}: ${m.fullName} (${m.department}, ${m.year}, ${m.phone})`).join("; ")
+          : "Solo / Lead Only";
+        fetch(sheetWebhook, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "registration_excel_row",
+            enrollment: record,
+            row: {
+              passId: record.enrollmentId,
+              status: record.status,
+              leadName: record.fullName,
+              email: record.email,
+              phone: record.phone,
+              college: record.college,
+              department: record.department,
+              year: record.year,
+              eventId: record.eventId,
+              eventTitle: record.eventTitle,
+              teamName: record.teamName,
+              teamSize: record.teamMembers,
+              coParticipants: coText,
+              submittedAt: record.submittedAt,
+              validUntil: record.expiresAt,
+              qrToken: record.qrToken,
+            },
+          }),
+        }).catch(() => {});
+      }
       logEvent("info", "student_enrolled", { enrollment_id: code, event_id: eventId, pass_email_sent: passEmail.sent });
       return jsonResponse(request, 201, { ok: true, enrollment: record, passEmail });
     }

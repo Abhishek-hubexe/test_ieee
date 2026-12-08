@@ -51,6 +51,7 @@ end
 load_dotenv(File.join(ROOT_DIR, ".env"))
 
 DATA_FILE = File.join(ROOT_DIR, "enrollments.json")
+EXCEL_SHEET_FILE = File.join(ROOT_DIR, "registrations-sheet.csv")
 LINKS_FILE = File.join(ROOT_DIR, "links.json")
 CONFIG_FILE = File.join(ROOT_DIR, "site-config.json")
 ENQUIRIES_FILE = File.join(ROOT_DIR, "enquiries.json")
@@ -705,8 +706,81 @@ def read_enrollments
   read_json_file(DATA_FILE, [])
 end
 
+def csv_safe_cell(val)
+  s = val.to_s.gsub(/[\r\n]+/, " ")
+  s = "'#{s}" if s.lstrip.match?(/\A[=+\-@]/)
+  "\"#{s.gsub('"', '""')}\""
+end
+
+def write_enrollments_sheet(list)
+  headers = [
+    "Pass ID", "Status", "Lead Name", "Email", "Phone", "College",
+    "Department", "Year", "Event ID", "Event Title", "Team Name",
+    "Team Size", "Co-Participants", "Submitted At", "Valid Until (10 Days)",
+    "Checked In At", "QR Verification Token"
+  ]
+  lines = [headers.map { |h| csv_safe_cell(h) }.join(",")]
+  Array(list).each do |r|
+    next unless r.is_a?(Hash)
+    others = Array(r["otherMembers"]).each_with_index.map do |m, i|
+      "M#{i + 2}: #{m['fullName']} (#{m['department']}, #{m['year']}, #{m['phone']})"
+    end.join("; ")
+    others = "Solo / Lead Only" if others.empty?
+    row = [
+      r["enrollmentId"], r["status"] || "Enrolled", r["fullName"], r["email"],
+      r["phone"], r["college"], r["department"], r["year"], r["eventId"],
+      r["eventTitle"], r["teamName"], r["teamMembers"] || "1", others,
+      r["submittedAt"], r["expiresAt"], r["checkedInAt"] || "", r["qrToken"]
+    ]
+    lines << row.map { |c| csv_safe_cell(c) }.join(",")
+  end
+  tmp = "#{EXCEL_SHEET_FILE}.tmp.#{Process.pid}.#{SecureRandom.hex(4)}"
+  File.open(tmp, "w", 0o600, encoding: "UTF-8") do |f|
+    f.write("\uFEFF#{lines.join("\n")}\n")
+    f.flush
+    f.fsync
+  end
+  File.rename(tmp, EXCEL_SHEET_FILE)
+rescue StandardError
+  File.delete(tmp) if defined?(tmp) && tmp && File.exist?(tmp)
+end
+
+def sync_excel_webhook(record)
+  url = ENV.fetch("EXCEL_WEBHOOK_URL", ENV.fetch("GOOGLE_SHEETS_WEBHOOK_URL", "")).strip
+  return if url.empty?
+
+  others = Array(record["otherMembers"]).each_with_index.map do |m, i|
+    "M#{i + 2}: #{m['fullName']} (#{m['department']}, #{m['year']}, #{m['phone']})"
+  end.join("; ")
+  http_post_json(url, {
+    "type" => "registration_excel_row",
+    "enrollment" => record,
+    "row" => {
+      "passId" => record["enrollmentId"],
+      "status" => record["status"],
+      "leadName" => record["fullName"],
+      "email" => record["email"],
+      "phone" => record["phone"],
+      "college" => record["college"],
+      "department" => record["department"],
+      "year" => record["year"],
+      "eventId" => record["eventId"],
+      "eventTitle" => record["eventTitle"],
+      "teamName" => record["teamName"],
+      "teamSize" => record["teamMembers"],
+      "coParticipants" => others.empty? ? "Solo / Lead Only" : others,
+      "submittedAt" => record["submittedAt"],
+      "validUntil" => record["expiresAt"],
+      "qrToken" => record["qrToken"]
+    }
+  })
+rescue StandardError
+  nil
+end
+
 def write_enrollments(list)
   atomic_write_json(DATA_FILE, list)
+  write_enrollments_sheet(list)
 end
 
 def read_setting_cached(key)
@@ -1488,6 +1562,7 @@ server.mount_proc "/api/enroll" do |req, res|
 
     cfg_snapshot = CONFIG_MUTEX.synchronize { read_site_config }
     email_sent, email_provider, email_err = deliver_pass_email(record: record, cfg: cfg_snapshot)
+    sync_excel_webhook(record)
     log_event("info", "student_enrolled", {
       enrollment_id: record["enrollmentId"],
       event_id: event_id,
@@ -2280,7 +2355,7 @@ server.mount_proc "/" do |req, res|
     entry = PUBLIC_STATIC_FILES[clean_path]
     unless entry
       lower_path = clean_path.downcase
-      forbidden = lower_path.end_with?(".json", ".rb", ".env", ".key", ".pem", ".sql", ".bak", ".yml", ".yaml") ||
+      forbidden = lower_path.end_with?(".json", ".csv", ".xls", ".xlsx", ".rb", ".env", ".key", ".pem", ".sql", ".bak", ".yml", ".yaml") ||
                   lower_path.start_with?("/.") ||
                   lower_path.include?("/.") ||
                   %w[/1 /2 /design /sec /introx /api/2].include?(lower_path)
