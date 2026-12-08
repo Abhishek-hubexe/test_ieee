@@ -65,6 +65,7 @@
     }
     if (consoleView) consoleView.hidden = true;
     if (loginView) loginView.hidden = false;
+    window.scrollTo({ top: 0, behavior: "auto" });
     if (loginError) {
       loginError.textContent = msg || "";
       loginError.hidden = !msg;
@@ -74,6 +75,7 @@
   function showConsole() {
     if (loginView) loginView.hidden = true;
     if (consoleView) consoleView.hidden = false;
+    window.scrollTo({ top: 0, behavior: "auto" });
     fetchEnrollments();
     fetchEnquiries();
     fetchLinks();
@@ -945,6 +947,10 @@
   }
 
   function init() {
+    if ("scrollRestoration" in history) {
+      history.scrollRestoration = "manual";
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
     // Tab switching
     document.querySelectorAll(".admin-tab").forEach((tab) => {
       tab.addEventListener("click", () => {

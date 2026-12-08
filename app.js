@@ -360,6 +360,7 @@
       { key: "youtube", label: "YouTube", code: "YT" },
       { key: "facebook", label: "Facebook", code: "FB" },
       { key: "collegeWebsite", label: "College", code: "WEB" },
+      { key: "registrationUrl", label: "Register", code: "REG" },
       { key: "googleMaps", label: "Location Map", code: "MAP" },
       { key: "github", label: "GitHub", code: "GH" },
       { key: "x", label: "X / Twitter", code: "X" },
@@ -2063,38 +2064,24 @@
         { label: "YouTube", href: safeExternalUrl(activeLinks.youtube) },
         { label: "Facebook", href: safeExternalUrl(activeLinks.facebook) },
         { label: "Official College Website", href: safeExternalUrl(activeLinks.collegeWebsite) },
+        { label: "Event Registration Page", href: safeExternalUrl(activeLinks.registrationUrl) },
+        { label: "Location Map", href: safeExternalUrl(activeLinks.googleMaps) },
+        { label: "GitHub", href: safeExternalUrl(activeLinks.github) },
+        { label: "X / Twitter", href: safeExternalUrl(activeLinks.x) },
         {
-          label: "Event Registration Page",
-          href: safeExternalUrl(activeLinks.registrationUrl) || "#register",
-          internalReg: !safeExternalUrl(activeLinks.registrationUrl),
-        },
-        { label: "Google Maps Location", href: safeExternalUrl(activeLinks.googleMaps || cCfg.googleMapsUrl) },
-        {
-          label: `Email: ${activeLinks.contactEmail || cCfg.receivingEmail || ""}`,
-          href: (activeLinks.contactEmail || cCfg.receivingEmail)
-            ? `mailto:${activeLinks.contactEmail || cCfg.receivingEmail}`
-            : "",
+          label: `Email: ${activeLinks.contactEmail || ""}`,
+          href: activeLinks.contactEmail ? `mailto:${activeLinks.contactEmail}` : "",
         },
       ].filter((x) => Boolean(x.href));
 
       channelsEl.innerHTML = items.length
         ? items
             .map((x) => {
-              if (x.internalReg) {
-                return `<a href="#register" class="channel-pill" data-goto-register="1">${escapeHtml(x.label)} →</a>`;
-              }
               const isMail = x.href.startsWith("mailto:");
               return `<a href="${escapeHtml(x.href)}" class="channel-pill" ${isMail ? "" : 'target="_blank" rel="noopener noreferrer"'}>${escapeHtml(x.label)} ↗</a>`;
             })
             .join("")
         : `<span class="channel-muted">Configure social &amp; institution links in the Admin Portal.</span>`;
-
-      channelsEl.querySelectorAll("[data-goto-register]").forEach((a) => {
-        a.addEventListener("click", (e) => {
-          e.preventDefault();
-          switchPage("home", "register");
-        });
-      });
     }
 
     const address = cCfg.address || config.site.location || "Campus Auditorium";
@@ -2105,17 +2092,18 @@
     const embedUrl = safeExternalUrl(cCfg.mapEmbedUrl);
     const gmUrl = safeExternalUrl(activeLinks.googleMaps || cCfg.googleMapsUrl);
     const fallbackSearchMap = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
-    const dirTarget = gmUrl || fallbackSearchMap;
+    const dirTarget = gmUrl || embedUrl || fallbackSearchMap;
 
     if (mapWrap) {
-      if (embedUrl && /^https:\/\/(www\.openstreetmap\.org|maps\.google\.com|www\.google\.com)\//i.test(embedUrl)) {
-        mapWrap.innerHTML = `<iframe src="${escapeHtml(embedUrl)}" title="Event Venue Map" loading="lazy" referrerpolicy="no-referrer"></iframe>`;
+      if (embedUrl && /^https:\/\/(www\.openstreetmap\.org\/export\/embed|maps\.google\.com\/maps\?.*output=embed|www\.google\.com\/maps\/embed)/i.test(embedUrl)) {
+        mapWrap.innerHTML = `<iframe src="${escapeHtml(embedUrl)}" title="Event Venue Map" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
       } else {
         mapWrap.innerHTML = `
-          <div class="map-fallback-box">
+          <a href="${escapeHtml(dirTarget)}" target="_blank" rel="noopener noreferrer" class="map-fallback-box map-fallback-link">
             <span class="mono-xs map-fallback-tag">VENUE COORDINATES</span>
             <strong class="map-fallback-title">${escapeHtml(address)}</strong>
-          </div>
+            <span class="mono-xs map-fallback-cta">CLICK TO OPEN LOCATION IN GOOGLE MAPS ↗</span>
+          </a>
         `;
       }
     }
@@ -2349,12 +2337,12 @@
             <div class="form-row-2">
               <div class="field">
                 <label for="m-${i}-name">Member ${mNum} Full Name *</label>
-                <input type="text" id="m-${i}-name" data-m-k="fullName" placeholder="Full Name" value="${escapeHtml(saved.fullName || "")}" required />
+                <input type="text" id="m-${i}-name" data-m-k="fullName" placeholder="Enter full name" value="${escapeHtml(saved.fullName || "")}" required />
                 <span class="field-error" id="err-m-${i}-fullName"></span>
               </div>
               <div class="field">
                 <label for="m-${i}-dept">Department *</label>
-                <input type="text" id="m-${i}-dept" data-m-k="department" placeholder="e.g. CSE / ECE" value="${escapeHtml(saved.department || "")}" required />
+                <input type="text" id="m-${i}-dept" data-m-k="department" placeholder="Enter department" value="${escapeHtml(saved.department || "")}" required />
                 <span class="field-error" id="err-m-${i}-department"></span>
               </div>
             </div>
@@ -2369,7 +2357,7 @@
               </div>
               <div class="field">
                 <label for="m-${i}-phone">Phone Number *</label>
-                <input type="tel" id="m-${i}-phone" data-m-k="phone" placeholder="+91 98765 43210" value="${escapeHtml(saved.phone || "")}" required />
+                <input type="tel" id="m-${i}-phone" data-m-k="phone" placeholder="Enter phone number" value="${escapeHtml(saved.phone || "")}" required />
                 <span class="field-error" id="err-m-${i}-phone"></span>
               </div>
             </div>
@@ -3192,6 +3180,13 @@
   }
 
   function init() {
+    if ("scrollRestoration" in history) {
+      history.scrollRestoration = "manual";
+    }
+    const h = (window.location.hash || "").replace(/^#/, "");
+    if (!["about", "events", "schedule", "media-hub", "register"].includes(h)) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
     hydrateSite();
     setupRevealObserver();
     setupRegistration();
