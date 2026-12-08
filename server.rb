@@ -11,6 +11,15 @@ require "time"
 require "uri"
 require "net/http"
 require "fileutils"
+require "digest"
+require "base64"
+require "cgi"
+require_relative "lib/qr_png"
+begin
+  require "net/smtp"
+rescue LoadError
+  nil
+end
 
 ROOT_DIR = File.expand_path(__dir__)
 
@@ -44,9 +53,11 @@ load_dotenv(File.join(ROOT_DIR, ".env"))
 DATA_FILE = File.join(ROOT_DIR, "enrollments.json")
 LINKS_FILE = File.join(ROOT_DIR, "links.json")
 CONFIG_FILE = File.join(ROOT_DIR, "site-config.json")
+ENQUIRIES_FILE = File.join(ROOT_DIR, "enquiries.json")
 SECRET_FILE = File.join(ROOT_DIR, ".pass-secret")
 ADMIN_PASS_FILE = File.join(ROOT_DIR, ".admin-passcode")
 VIDEOS_DIR = File.join(ROOT_DIR, "videos")
+MEDIA_DIR = File.join(ROOT_DIR, "media")
 PORT = Integer(ENV.fetch("PORT", "8080"))
 PASS_TTL_SECONDS = 10 * 24 * 60 * 60 # 10-day ticket validity
 SUPABASE_URL = ENV.fetch("SUPABASE_URL", "").strip.chomp("/")
@@ -56,8 +67,9 @@ SUPABASE_SECRET_KEY = ENV.fetch("SUPABASE_SERVICE_ROLE_KEY", ENV.fetch("SUPABASE
 MAX_URI_BYTES = 4096
 MAX_HEADERS_BYTES = 16 * 1024
 MAX_JSON_BODY_BYTES = 16 * 1024 # 16 KB hard limit for public/auth API JSON payloads
-MAX_CONFIG_BODY_BYTES = 128 * 1024 # 128 KB hard limit for admin CMS config
+MAX_CONFIG_BODY_BYTES = 1024 * 1024 # 1 MB limit for full CMS config (gallery, people, events, schedule)
 MAX_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024 # 50 MB hard cap for video uploads
+MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024 # 8 MB hard cap for gallery photo uploads
 MAX_CONCURRENT_REQUESTS = 64
 MAX_STORED_ENROLLMENTS = 5000
 SESSION_TTL_SECONDS = 3600 # 1 hour
@@ -135,15 +147,21 @@ STATUS_ALLOWLIST = ["Enrolled", "Approved", "Checked In"].freeze
 
 DEFAULT_LINKS = {
   "contactEmail" => "contact@vulcan26.org",
-  "linkedin" => "https://linkedin.com",
-  "instagram" => "https://instagram.com",
-  "github" => "https://github.com",
-  "x" => "https://x.com"
+  "instagram" => "",
+  "linkedin" => "",
+  "youtube" => "",
+  "facebook" => "",
+  "collegeWebsite" => "",
+  "registrationUrl" => "",
+  "googleMaps" => "",
+  "github" => "",
+  "x" => ""
 }.freeze
 
 STORE_MUTEX = Mutex.new
 LINKS_MUTEX = Mutex.new
 CONFIG_MUTEX = Mutex.new
+ENQUIRY_MUTEX = Mutex.new
 RATE_MUTEX = Mutex.new
 SESSION_MUTEX = Mutex.new
 CONCURRENCY_MUTEX = Mutex.new
@@ -229,6 +247,19 @@ def build_qr_token(enrollment_id, exp_unix)
   "VULCAN26|#{enrollment_id}|#{exp_unix}|#{sig}"
 end
 
+def valid_signed_qr_token?(token_str)
+  parts = token_str.to_s.strip.split("|")
+  return false unless parts.length == 4 && parts[0] == "VULCAN26" && parts[1].match?(/\AVL26-\d{4}\z/)
+
+  exp_unix = Integer(parts[2], 10)
+  return false if exp_unix < Time.now.to_i
+
+  expected_sig = compute_pass_hmac(parts[1], exp_unix)
+  constant_time_equal?(parts[3], expected_sig)
+rescue ArgumentError
+  false
+end
+
 # -----------------------------------------------------------------------------
 # Security Helpers: Constant-Time Compare, Sanitization, Headers & CORS
 # -----------------------------------------------------------------------------
@@ -261,7 +292,7 @@ def apply_security_headers(res, is_html: false, allow_camera: false)
   res["Server"] = "edge"
   res["X-Content-Type-Options"] = "nosniff"
   res["X-Frame-Options"] = "DENY"
-  res["Referrer-Policy"] = "no-referrer"
+  res["Referrer-Policy"] = "strict-origin-when-cross-origin"
   res["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
   res["X-Permitted-Cross-Domain-Policies"] = "none"
   res["Permissions-Policy"] = allow_camera ? "camera=(self), microphone=(), geolocation=()" : "camera=(), microphone=(), geolocation=()"
@@ -273,9 +304,9 @@ def apply_security_headers(res, is_html: false, allow_camera: false)
       "script-src 'self'",
       "style-src 'self' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
-      "img-src 'self' data:",
+      "img-src 'self' data: https:",
       "media-src 'self' https: blob:",
-      "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+      "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.openstreetmap.org https://maps.google.com https://www.google.com",
       "connect-src 'self'",
       "object-src 'none'",
       "base-uri 'self'",
@@ -401,16 +432,33 @@ end
 # Strict JSON Body Parser (Byte Cap + Object Check + Prototype Key Guard)
 # -----------------------------------------------------------------------------
 FORBIDDEN_KEYS = %w[__proto__ constructor prototype].freeze
+class PayloadTooLargeError < StandardError; end
+
+def read_capped_body(req, max_bytes)
+  content_len = req["Content-Length"].to_i
+  raise PayloadTooLargeError if content_len > max_bytes
+
+  buf = +""
+  buf.force_encoding(Encoding::BINARY)
+  req.body do |chunk|
+    next if chunk.nil? || chunk.empty?
+    if buf.bytesize + chunk.bytesize > max_bytes
+      raise PayloadTooLargeError
+    end
+    buf << chunk.b
+  end
+  buf
+end
 
 def parse_strict_json(req, allowed_keys:, max_bytes: MAX_JSON_BODY_BYTES)
-  content_len = req["Content-Length"].to_i
-  if content_len > max_bytes
-    return [nil, "Payload exceeds #{max_bytes} byte limit", 413]
+  ctype = req["Content-Type"].to_s.split(";", 2).first.to_s.strip.downcase
+  unless ctype == "application/json"
+    return [nil, "Content-Type must be application/json", 415]
   end
 
-  raw = req.body.to_s
-  if raw.bytesize > max_bytes
-    return [nil, "Payload exceeds #{max_bytes} byte limit", 413]
+  raw = read_capped_body(req, max_bytes).force_encoding("UTF-8")
+  unless raw.valid_encoding?
+    return [nil, "Invalid UTF-8 payload", 400]
   end
 
   return [nil, "Empty request body", 400] if raw.strip.empty?
@@ -426,6 +474,8 @@ def parse_strict_json(req, allowed_keys:, max_bytes: MAX_JSON_BODY_BYTES)
   end
 
   [parsed, nil, nil]
+rescue PayloadTooLargeError
+  [nil, "Payload exceeds #{max_bytes} byte limit", 413]
 rescue JSON::ParserError
   [nil, "Malformed JSON payload", 400]
 end
@@ -436,7 +486,8 @@ end
 SETTINGS_CACHE_TTL = 5
 SETTINGS_CACHE = {
   "links" => { ts: 0, value: nil },
-  "site_config" => { ts: 0, value: nil }
+  "site_config" => { ts: 0, value: nil },
+  "contact_enquiries" => { ts: 0, value: nil }
 }.freeze
 
 CB_MUTEX = Mutex.new
@@ -471,6 +522,19 @@ def record_cb_failure
   end
 end
 
+def decode_http_body(res)
+  raw = res.body.to_s
+  enc = res["Content-Encoding"].to_s.downcase
+  if enc.include?("gzip") || raw.byteslice(0, 2) == "\x1F\x8B".b
+    require "stringio"
+    Zlib::GzipReader.new(StringIO.new(raw)).read
+  else
+    raw
+  end
+rescue StandardError
+  res.body.to_s
+end
+
 def supabase_request(method, path, payload = nil, prefer: nil)
   return nil unless supabase_enabled?
   return nil if circuit_open?
@@ -501,6 +565,7 @@ def supabase_request(method, path, payload = nil, prefer: nil)
         req["apikey"] = SUPABASE_SECRET_KEY
         req["Authorization"] = "Bearer #{SUPABASE_SECRET_KEY}" unless SUPABASE_SECRET_KEY.start_with?("sb_secret_")
         req["Accept"] = "application/json"
+        req["Accept-Encoding"] = "identity"
         req["Content-Type"] = "application/json" if payload
         req["Prefer"] = prefer if prefer
         req.body = JSON.generate(payload) if payload
@@ -509,7 +574,8 @@ def supabase_request(method, path, payload = nil, prefer: nil)
 
       if res.is_a?(Net::HTTPSuccess)
         record_cb_success
-        return res.body.to_s.strip.empty? ? {} : JSON.parse(res.body)
+        decoded = decode_http_body(res)
+        return decoded.strip.empty? ? {} : JSON.parse(decoded)
       end
 
       if res.code.to_i >= 500 && attempt < max_attempts
@@ -653,8 +719,10 @@ def read_setting_cached(key)
   if supabase_enabled?
     rows = supabase_request("GET", "/rest/v1/site_settings?key=eq.#{URI.encode_www_form_component(key)}&select=value")
     if rows.is_a?(Array) && rows.first.is_a?(Hash) && rows.first["value"].is_a?(Hash)
-      SETTINGS_CACHE[key][:value] = rows.first["value"]
-      SETTINGS_CACHE[key][:ts] = now
+      if SETTINGS_CACHE[key]
+        SETTINGS_CACHE[key][:value] = rows.first["value"]
+        SETTINGS_CACHE[key][:ts] = now
+      end
       return rows.first["value"]
     end
   end
@@ -663,8 +731,10 @@ end
 
 def write_setting_remote(key, hash_val)
   now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  SETTINGS_CACHE[key][:value] = hash_val
-  SETTINGS_CACHE[key][:ts] = now
+  if SETTINGS_CACHE[key]
+    SETTINGS_CACHE[key][:value] = hash_val
+    SETTINGS_CACHE[key][:ts] = now
+  end
   return false unless supabase_enabled?
 
   res = supabase_request(
@@ -689,7 +759,7 @@ end
 
 def valid_http_url?(val)
   return true if val.empty?
-  return false if val.length > 300
+  return false if val.length > 600
 
   uri = URI.parse(val)
   %w[http https].include?(uri.scheme&.downcase) && !uri.host.to_s.strip.empty?
@@ -707,6 +777,417 @@ end
 def write_site_config(cfg)
   atomic_write_json(CONFIG_FILE, cfg)
   write_setting_remote("site_config", cfg)
+end
+
+def read_enquiries
+  remote = read_setting_cached("contact_enquiries")
+  if remote.is_a?(Hash) && remote["items"].is_a?(Array)
+    return remote["items"]
+  end
+  data = read_json_file(ENQUIRIES_FILE, [])
+  data.is_a?(Array) ? data : []
+end
+
+def write_enquiries(items)
+  trimmed = items.first(500)
+  atomic_write_json(ENQUIRIES_FILE, trimmed)
+  write_setting_remote("contact_enquiries", { "items" => trimmed })
+end
+
+def http_post_json(url_str, payload, headers = {})
+  uri = URI.parse(url_str)
+  http = Net::HTTP.new(uri.host, uri.port)
+  http.use_ssl = uri.scheme == "https"
+  http.open_timeout = 5
+  http.read_timeout = 8
+  req = Net::HTTP::Post.new(uri.request_uri)
+  req["Accept-Encoding"] = "identity"
+  req["Content-Type"] = "application/json"
+  headers.each { |k, v| req[k] = v }
+  req.body = JSON.generate(payload)
+  http.request(req)
+end
+
+def deliver_contact_email(to_email:, enquiry:)
+  subject = "[VULCAN '26 Enquiry] #{enquiry['subject']} — #{enquiry['fullName']}"
+  body_text = [
+    "New Contact Enquiry Received",
+    "----------------------------",
+    "Name: #{enquiry['fullName']}",
+    "Email: #{enquiry['email']}",
+    "Phone: #{enquiry['phone']}",
+    "College / Organisation: #{enquiry['organisation']}",
+    "Subject: #{enquiry['subject']}",
+    "Submitted At: #{enquiry['createdAt']}",
+    "",
+    "Message:",
+    enquiry["message"]
+  ].join("\n")
+
+  resend_key = ENV.fetch("RESEND_API_KEY", "").strip
+  unless resend_key.empty?
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", "VULCAN Symposium <onboarding@resend.dev>").strip
+    res = http_post_json(
+      "https://api.resend.com/emails",
+      {
+        "from" => from_addr,
+        "to" => [to_email],
+        "reply_to" => enquiry["email"],
+        "subject" => subject,
+        "text" => body_text
+      },
+      { "Authorization" => "Bearer #{resend_key}" }
+    )
+    return [true, "resend", nil] if res.code.to_i.between?(200, 299)
+    return [false, "resend", "Email service rejected request (HTTP #{res.code})."]
+  end
+
+  brevo_key = ENV.fetch("BREVO_API_KEY", "").strip
+  unless brevo_key.empty?
+    from_addr = brevo_sender_email(brevo_key, to_email)
+    res = http_post_json(
+      "https://api.brevo.com/v3/smtp/email",
+      {
+        "sender" => { "name" => "VULCAN Event Desk", "email" => from_addr },
+        "to" => [{ "email" => to_email }],
+        "replyTo" => { "email" => enquiry["email"], "name" => enquiry["fullName"] },
+        "subject" => subject,
+        "textContent" => body_text
+      },
+      { "api-key" => brevo_key }
+    )
+    return [true, "brevo", nil] if res.code.to_i.between?(200, 299)
+    return [false, "brevo", brevo_error_reason(res)]
+  end
+
+  sendgrid_key = ENV.fetch("SENDGRID_API_KEY", "").strip
+  unless sendgrid_key.empty?
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", to_email).strip
+    res = http_post_json(
+      "https://api.sendgrid.com/v3/mail/send",
+      {
+        "personalizations" => [{ "to" => [{ "email" => to_email }] }],
+        "from" => { "email" => from_addr, "name" => "VULCAN Event Desk" },
+        "reply_to" => { "email" => enquiry["email"], "name" => enquiry["fullName"] },
+        "subject" => subject,
+        "content" => [{ "type" => "text/plain", "value" => body_text }]
+      },
+      { "Authorization" => "Bearer #{sendgrid_key}" }
+    )
+    return [true, "sendgrid", nil] if res.code.to_i.between?(200, 299)
+    return [false, "sendgrid", "Email service rejected request (HTTP #{res.code})."]
+  end
+
+  smtp_host = ENV.fetch("SMTP_HOST", "").strip
+  if !smtp_host.empty? && defined?(Net::SMTP)
+    smtp_port = Integer(ENV.fetch("SMTP_PORT", "587"))
+    smtp_user = ENV.fetch("SMTP_USER", "").strip
+    smtp_pass = ENV.fetch("SMTP_PASS", "").strip
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", smtp_user.empty? ? to_email : smtp_user).strip
+    msg = "From: VULCAN Desk <#{from_addr}>\r\nTo: <#{to_email}>\r\nReply-To: <#{enquiry['email']}>\r\nSubject: #{subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n#{body_text}"
+    smtp = Net::SMTP.new(smtp_host, smtp_port)
+    smtp.enable_starttls_auto
+    smtp.start(ENV.fetch("SMTP_DOMAIN", "localhost"), smtp_user.empty? ? nil : smtp_user, smtp_pass.empty? ? nil : smtp_pass, :login) do |conn|
+      conn.send_message(msg, from_addr, to_email)
+    end
+    return [true, "smtp", nil]
+  end
+
+  webhook_url = ENV.fetch("CONTACT_WEBHOOK_URL", "").strip
+  unless webhook_url.empty?
+    res = http_post_json(webhook_url, { "to" => to_email, "subject" => subject, "enquiry" => enquiry })
+    return [true, "webhook", nil] if res.code.to_i.between?(200, 299)
+    return [false, "webhook", "Notification webhook rejected request (HTTP #{res.code})."]
+  end
+
+  [false, nil, "Email delivery service is not configured. Set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, SMTP_HOST, or CONTACT_WEBHOOK_URL in environment variables."]
+rescue StandardError => e
+  log_event("error", "contact_email_exception", { error_class: e.class.name })
+  [false, nil, "Email delivery connection failed."]
+end
+
+def h_esc(val)
+  CGI.escapeHTML(val.to_s)
+end
+
+def http_get_json(url_str, headers = {})
+  uri = URI.parse(url_str)
+  http = Net::HTTP.new(uri.host, uri.port)
+  http.use_ssl = uri.scheme == "https"
+  http.open_timeout = 4
+  http.read_timeout = 6
+  req = Net::HTTP::Get.new(uri.request_uri)
+  req["Accept"] = "application/json"
+  req["Accept-Encoding"] = "identity"
+  headers.each { |k, v| req[k] = v }
+  http.request(req)
+end
+
+BREVO_SENDER_MUTEX = Mutex.new
+BREVO_SENDER_CACHE = { key_hash: nil, email: nil, expires_at: 0.0 }
+
+def brevo_sender_email(brevo_key, fallback_email)
+  explicit = ENV.fetch("CONTACT_FROM_EMAIL", "").strip
+  return explicit unless explicit.empty?
+
+  key_hash = Digest::SHA256.hexdigest(brevo_key)
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  BREVO_SENDER_MUTEX.synchronize do
+    if BREVO_SENDER_CACHE[:key_hash] == key_hash && BREVO_SENDER_CACHE[:expires_at] > now && BREVO_SENDER_CACHE[:email]
+      return BREVO_SENDER_CACHE[:email]
+    end
+  end
+
+  res = http_get_json("https://api.brevo.com/v3/senders", { "api-key" => brevo_key })
+  if res.code.to_i == 200
+    parsed = JSON.parse(decode_http_body(res)) rescue {}
+    senders = parsed.is_a?(Hash) && parsed["senders"].is_a?(Array) ? parsed["senders"] : []
+    active = senders.find { |s| s.is_a?(Hash) && s["active"] && !s["email"].to_s.strip.empty? } ||
+             senders.find { |s| s.is_a?(Hash) && !s["email"].to_s.strip.empty? }
+    if active
+      resolved = active["email"].to_s.strip
+      BREVO_SENDER_MUTEX.synchronize do
+        BREVO_SENDER_CACHE[:key_hash] = key_hash
+        BREVO_SENDER_CACHE[:email] = resolved
+        BREVO_SENDER_CACHE[:expires_at] = now + 600.0
+      end
+      return resolved
+    end
+  end
+  fallback_email
+rescue StandardError
+  fallback_email
+end
+
+def brevo_error_reason(res)
+  parsed = JSON.parse(decode_http_body(res)) rescue nil
+  msg = parsed.is_a?(Hash) ? parsed["message"].to_s.strip : ""
+  return "Brevo HTTP #{res.code}: #{msg}" unless msg.empty?
+
+  "Brevo service returned HTTP #{res.code}."
+end
+
+def build_pass_qr_text(record)
+  code = record["enrollmentId"].to_s
+  exp_str = (Time.parse(record["expiresAt"].to_s).strftime("%d %b %Y") rescue record["expiresAt"].to_s[0, 10])
+  [
+    "VULCAN26 PASS",
+    "ID: #{code}",
+    "NAME: #{record['fullName'].to_s[0, 34]}",
+    "EVENT: #{record['eventTitle'].to_s[0, 28]}",
+    "TEAM: #{record['teamName'].to_s[0, 24]} (#{record['teamMembers']})",
+    "VALID: #{exp_str}",
+    "VERIFY: #{record['qrToken']}"
+  ].join("\n")
+end
+
+def deliver_pass_email(record:, cfg:)
+  to_email = record["email"].to_s.strip
+  return [false, nil, "Missing participant email"] if to_email.empty?
+
+  event_name = cfg.dig("site", "eventName").to_s.strip
+  event_name = "VULCAN '26" if event_name.empty?
+  venue = cfg.dig("site", "location").to_s.strip
+  venue = "Main Auditorium" if venue.empty?
+  dates = cfg.dig("site", "datesLabel").to_s.strip
+  dates = "DEC 11–12, 2026" if dates.empty?
+
+  code = record["enrollmentId"].to_s
+  qr_token = record["qrToken"].to_s
+  issued_str = (Time.parse(record["submittedAt"].to_s).strftime("%d %b %Y") rescue record["submittedAt"].to_s[0, 10])
+  expires_str = (Time.parse(record["expiresAt"].to_s).strftime("%d %b %Y") rescue record["expiresAt"].to_s[0, 10])
+  others = record["otherMembers"].is_a?(Array) ? record["otherMembers"] : []
+
+  qr_pass_payload = build_pass_qr_text(record)
+  qr_png_bin = QrPng.encode_png(qr_pass_payload, target_px: 360)
+  qr_b64 = Base64.strict_encode64(qr_png_bin)
+  filename = "VULCAN26-PASS-#{code}.png"
+  subject = "[CLASSIFIED] #{event_name} Pass #{code} — #{record['eventTitle']}"
+
+  members_txt = others.each_with_index.map do |m, i|
+    "  M#{i + 2}: #{m['fullName']} | #{m['department']} (#{m['year']}) | #{m['phone']}"
+  end.join("\n")
+
+  body_text = [
+    "CLASSIFIED // #{event_name} ARENA ENTRY PASS",
+    "------------------------------------------------------------",
+    "PASS ID   : #{code}",
+    "NAME      : #{record['fullName']}",
+    "EVENT     : #{record['eventTitle']}",
+    "TEAM      : #{record['teamName']} (#{record['teamMembers']} Member(s))",
+    "DEPT/YEAR : #{record['department']} · #{record['year']}",
+    "VENUE     : #{venue} (#{dates})",
+    "VALIDITY  : #{issued_str} -> #{expires_str} (10 DAYS)",
+    members_txt.empty? ? nil : "MEMBERS:\n#{members_txt}",
+    "",
+    "Present the attached QR Pass at the venue gate."
+  ].compact.join("\n")
+
+  members_html = if others.empty?
+                   ""
+                 else
+                   rows = others.each_with_index.map do |m, i|
+                     "<tr><td style='padding:5px 8px;border-bottom:1px solid #ddd;font-family:monospace;font-size:11px;color:#555;'>M#{i + 2}</td><td style='padding:5px 8px;border-bottom:1px solid #ddd;font-size:12px;'>#{h_esc(m['fullName'])} · #{h_esc(m['department'])} (#{h_esc(m['year'])})</td></tr>"
+                   end.join
+                   "<table width='100%' cellpadding='0' cellspacing='0' style='margin-top:12px;border:1px solid #080808;background:#ffffff;'>#{rows}</table>"
+                 end
+
+  html_body = <<~HTML
+    <div style="font-family:'Courier New',Courier,monospace;max-width:560px;margin:0 auto;background:#F2F0E9;color:#080808;border:2px solid #080808;">
+      <div style="background:#080808;color:#F2F0E9;padding:16px 20px;border-bottom:4px solid #8F1717;">
+        <div style="font-size:10px;letter-spacing:3px;color:#8F1717;font-weight:bold;">CLASSIFIED // #{h_esc(event_name)} CLEARANCE</div>
+        <div style="margin-top:4px;font-size:24px;font-weight:bold;letter-spacing:2px;">PASS #{h_esc(code)}</div>
+      </div>
+      <div style="padding:18px 20px;">
+        <div style="text-align:center;background:#ffffff;border:2px solid #080808;padding:16px;margin-bottom:16px;">
+          <img src="cid:vulcan-qr" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />
+          <div style="margin-top:10px;font-size:11px;letter-spacing:2px;color:#080808;font-weight:bold;">GATE SCAN QR · VALID 10 DAYS</div>
+        </div>
+        <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #080808;background:#ffffff;font-size:12px;">
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;width:34%;">PARTICIPANT</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;"><strong>#{h_esc(record['fullName'])}</strong></td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">EVENT</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;"><strong>#{h_esc(record['eventTitle'])}</strong></td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">TEAM</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">#{h_esc(record['teamName'])} (#{h_esc(record['teamMembers'])})</td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">DEPT / YEAR</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">#{h_esc(record['department'])} · #{h_esc(record['year'])}</td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">VENUE</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">#{h_esc(venue)} · #{h_esc(dates)}</td></tr>
+          <tr><td style="padding:7px 10px;color:#555;">EXPIRES</td><td style="padding:7px 10px;color:#8F1717;font-weight:bold;">#{h_esc(expires_str)} (10 DAYS)</td></tr>
+        </table>
+        #{members_html}
+      </div>
+    </div>
+  HTML
+
+  resend_key = ENV.fetch("RESEND_API_KEY", "").strip
+  unless resend_key.empty?
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", "#{event_name} <onboarding@resend.dev>").strip
+    res = http_post_json(
+      "https://api.resend.com/emails",
+      {
+        "from" => from_addr,
+        "to" => [to_email],
+        "subject" => subject,
+        "text" => body_text,
+        "html" => html_body,
+        "attachments" => [
+          { "filename" => filename, "content" => qr_b64, "content_id" => "vulcan-qr" }
+        ]
+      },
+      { "Authorization" => "Bearer #{resend_key}" }
+    )
+    return [true, "resend", nil] if res.code.to_i.between?(200, 299)
+    return [false, "resend", "Email service returned HTTP #{res.code}."]
+  end
+
+  brevo_key = ENV.fetch("BREVO_API_KEY", "").strip
+  unless brevo_key.empty?
+    fallback_from = (cfg.dig("contact", "receivingEmail") || "contact@vulcan26.org").to_s.strip
+    from_addr = brevo_sender_email(brevo_key, fallback_from)
+    public_origin = EXTRA_ORIGINS.find { |o| o.start_with?("https://") }.to_s
+    qr_block_html = if !public_origin.empty?
+                      qr_img_url = "#{public_origin.chomp('/')}/api/pass-qr?token=#{CGI.escape(qr_token)}"
+                      "<img src='#{h_esc(qr_img_url)}' alt='10-Day Arena QR Pass' width='280' height='280' style='display:block;margin:0 auto;max-width:100%;height:auto;' />"
+                    else
+                      "<img src='cid:#{h_esc(filename)}' alt='10-Day Arena QR Pass' width='280' height='280' style='display:block;margin:0 auto;max-width:100%;height:auto;' />"
+                    end
+    brevo_html = html_body.sub(
+      '<img src="cid:vulcan-qr" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />',
+      qr_block_html
+    )
+    res = http_post_json(
+      "https://api.brevo.com/v3/smtp/email",
+      {
+        "sender" => { "name" => event_name, "email" => from_addr },
+        "to" => [{ "email" => to_email, "name" => record["fullName"] }],
+        "subject" => subject,
+        "textContent" => body_text,
+        "htmlContent" => brevo_html,
+        "attachment" => [{ "name" => filename, "content" => qr_b64 }]
+      },
+      { "api-key" => brevo_key }
+    )
+    return [true, "brevo", nil] if res.code.to_i.between?(200, 299)
+    return [false, "brevo", brevo_error_reason(res)]
+  end
+
+  sendgrid_key = ENV.fetch("SENDGRID_API_KEY", "").strip
+  unless sendgrid_key.empty?
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", cfg.dig("contact", "receivingEmail") || "contact@vulcan26.org").strip
+    res = http_post_json(
+      "https://api.sendgrid.com/v3/mail/send",
+      {
+        "personalizations" => [{ "to" => [{ "email" => to_email, "name" => record["fullName"] }] }],
+        "from" => { "email" => from_addr, "name" => event_name },
+        "subject" => subject,
+        "content" => [
+          { "type" => "text/plain", "value" => body_text },
+          { "type" => "text/html", "value" => html_body }
+        ],
+        "attachments" => [
+          { "filename" => filename, "type" => "image/png", "content" => qr_b64, "disposition" => "inline", "content_id" => "vulcan-qr" }
+        ]
+      },
+      { "Authorization" => "Bearer #{sendgrid_key}" }
+    )
+    return [true, "sendgrid", nil] if res.code.to_i.between?(200, 299)
+    return [false, "sendgrid", "Email service returned HTTP #{res.code}."]
+  end
+
+  smtp_host = ENV.fetch("SMTP_HOST", "").strip
+  if !smtp_host.empty? && defined?(Net::SMTP)
+    smtp_port = Integer(ENV.fetch("SMTP_PORT", "587"))
+    smtp_user = ENV.fetch("SMTP_USER", "").strip
+    smtp_pass = ENV.fetch("SMTP_PASS", "").strip
+    from_addr = ENV.fetch("CONTACT_FROM_EMAIL", smtp_user.empty? ? "noreply@vulcan26.org" : smtp_user).strip
+    boundary = "VULCAN26_#{SecureRandom.hex(12)}"
+    wrapped_b64 = qr_b64.scan(/.{1,76}/).join("\r\n")
+    mime_msg = [
+      "From: #{event_name} <#{from_addr}>",
+      "To: <#{to_email}>",
+      "Subject: #{subject}",
+      "MIME-Version: 1.0",
+      "Content-Type: multipart/related; boundary=\"#{boundary}\"",
+      "",
+      "--#{boundary}",
+      "Content-Type: text/html; charset=UTF-8",
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      html_body,
+      "",
+      "--#{boundary}",
+      "Content-Type: image/png; name=\"#{filename}\"",
+      "Content-Transfer-Encoding: base64",
+      "Content-ID: <vulcan-qr>",
+      "Content-Disposition: inline; filename=\"#{filename}\"",
+      "",
+      wrapped_b64,
+      "",
+      "--#{boundary}--"
+    ].join("\r\n")
+
+    smtp = Net::SMTP.new(smtp_host, smtp_port)
+    smtp.enable_starttls_auto
+    smtp.start(ENV.fetch("SMTP_DOMAIN", "localhost"), smtp_user.empty? ? nil : smtp_user, smtp_pass.empty? ? nil : smtp_pass, :login) do |conn|
+      conn.send_message(mime_msg, from_addr, to_email)
+    end
+    return [true, "smtp", nil]
+  end
+
+  webhook_url = ENV.fetch("PASS_EMAIL_WEBHOOK_URL", ENV.fetch("CONTACT_WEBHOOK_URL", "")).strip
+  unless webhook_url.empty?
+    res = http_post_json(webhook_url, {
+      "type" => "arena_pass",
+      "to" => to_email,
+      "subject" => subject,
+      "record" => record,
+      "qrPngBase64" => qr_b64
+    })
+    return [true, "webhook", nil] if res.code.to_i.between?(200, 299)
+    return [false, "webhook", "Webhook returned HTTP #{res.code}."]
+  end
+
+  [false, nil, "Set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or SMTP_HOST in .env to auto-email QR passes."]
+rescue StandardError => e
+  log_event("error", "pass_email_exception", { error_class: e.class.name })
+  [false, nil, "Failed to send pass email."]
 end
 
 def active_event_map
@@ -759,10 +1240,14 @@ def sanitize_config_node(node, depth = 0)
     end
     out
   when Array
-    node.first(40).map { |item| sanitize_config_node(item, depth + 1) }
+    node.first(60).map { |item| sanitize_config_node(item, depth + 1) }
   when String
     cleaned = node.encode("UTF-8", invalid: :replace, undef: :replace, replace: "").gsub(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, "")
-    cleaned[0, 1200]
+    if cleaned.match?(/\Adata:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+\/=]+\z/)
+      cleaned[0, 220_000]
+    else
+      cleaned[0, 1800]
+    end
   when Integer, Float, TrueClass, FalseClass, NilClass
     node
   else
@@ -888,7 +1373,7 @@ server.mount_proc "/api/enroll" do |req, res|
     next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
 
     full_name = sanitize_text(body["fullName"], 100)
-    email = sanitize_text(body["email"], 120)
+    email = sanitize_text(body["email"], 120)&.downcase
     phone = sanitize_text(body["phone"], 24)
     college = sanitize_text(body["college"], 140) || default_college_name
     department = sanitize_text(body["department"], 100)
@@ -960,7 +1445,16 @@ server.mount_proc "/api/enroll" do |req, res|
       if list.length >= MAX_STORED_ENROLLMENTS
         capacity_full = true
       else
-        code = format("VL26-%04d", SecureRandom.random_number(9000) + 1000)
+        existing_ids = list.each_with_object({}) { |r, h| h[r["enrollmentId"].to_s] = true }
+        code = nil
+        64.times do
+          cand = format("VL26-%04d", SecureRandom.random_number(9000) + 1000)
+          unless existing_ids[cand]
+            code = cand
+            break
+          end
+        end
+        code ||= format("VL26-%06d", SecureRandom.random_number(900_000) + 100_000)
         now_time = Time.now.utc
         exp_time = now_time + PASS_TTL_SECONDS
         qr_token = build_qr_token(code, exp_time.to_i)
@@ -992,8 +1486,57 @@ server.mount_proc "/api/enroll" do |req, res|
       next json_response(req, res, 503, { ok: false, error: "Enrollment capacity reached" })
     end
 
-    log_event("info", "student_enrolled", { enrollment_id: record["enrollmentId"], event_id: event_id })
-    json_response(req, res, 201, { ok: true, enrollment: record })
+    cfg_snapshot = CONFIG_MUTEX.synchronize { read_site_config }
+    email_sent, email_provider, email_err = deliver_pass_email(record: record, cfg: cfg_snapshot)
+    log_event("info", "student_enrolled", {
+      enrollment_id: record["enrollmentId"],
+      event_id: event_id,
+      pass_email_sent: email_sent,
+      provider: email_provider.to_s
+    })
+    json_response(req, res, 201, {
+      ok: true,
+      enrollment: record,
+      passEmail: {
+        sent: email_sent,
+        provider: email_provider.to_s,
+        reason: email_err.to_s
+      }
+    })
+  end
+end
+
+# Signed 10-Day QR Code PNG Endpoint (/api/pass-qr?token=...)
+server.mount_proc "/api/pass-qr" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless %w[GET HEAD].include?(req.request_method)
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("pass_qr:#{ip}", limit: 60, window_sec: 60)
+      next json_response(req, res, 429, { ok: false, error: "Too many QR image requests." })
+    end
+
+    tok = req.query["token"].to_s.strip
+    unless valid_signed_qr_token?(tok)
+      res.status = 403
+      apply_security_headers(res)
+      res.body = "Invalid or expired pass token"
+      next
+    end
+
+    qr_payload = tok
+    if (pm = tok.match(/\AVULCAN26\|(VL26-\d{4,6})\|/))
+      found = STORE_MUTEX.synchronize { read_enrollments.find { |r| r["enrollmentId"] == pm[1] } }
+      qr_payload = build_pass_qr_text(found) if found
+    end
+    png = QrPng.encode_png(qr_payload, target_px: 360)
+    res.status = 200
+    res["Content-Type"] = "image/png"
+    res["Cache-Control"] = "private, max-age=3600"
+    apply_security_headers(res)
+    res.body = req.request_method == "HEAD" ? "" : png
   end
 end
 
@@ -1116,7 +1659,7 @@ class AdminEnrollmentsServlet < WEBrick::HTTPServlet::AbstractServlet
 
       id = sanitize_text(body["enrollmentId"], 20)
       status = sanitize_text(body["status"], 24)
-      unless id && id.match?(/\AVL26-\d{4}\z/) && status && STATUS_ALLOWLIST.include?(status)
+      unless id && id.match?(/\AVL26-\d{4,6}\z/) && status && STATUS_ALLOWLIST.include?(status)
         return json_response(req, res, 400, { ok: false, error: "Invalid enrollmentId or status" })
       end
 
@@ -1153,7 +1696,7 @@ class AdminEnrollmentsServlet < WEBrick::HTTPServlet::AbstractServlet
 
       params = WEBrick::HTTPUtils.parse_query(req.query_string.to_s)
       id = sanitize_text(params["id"], 20)
-      unless id && id.match?(/\AVL26-\d{4}\z/)
+      unless id && id.match?(/\AVL26-\d{4,6}\z/)
         return json_response(req, res, 400, { ok: false, error: "Invalid enrollment id" })
       end
 
@@ -1200,7 +1743,7 @@ server.mount_proc "/api/admin/verify-qr" do |req, res|
     body, err_msg, err_code = parse_strict_json(req, allowed_keys: %w[qrData autoCheckIn])
     next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
 
-    qr_raw = sanitize_text(body["qrData"], 220)
+    qr_raw = sanitize_text(body["qrData"], 360)
     auto_check_in = body["autoCheckIn"] != false
     unless qr_raw
       next json_response(req, res, 400, { ok: false, verdict: "invalid", error: "QR payload is empty." })
@@ -1209,7 +1752,7 @@ server.mount_proc "/api/admin/verify-qr" do |req, res|
     target_id = nil
     token_exp = nil
 
-    if (m = qr_raw.match(/\AVULCAN26\|(VL26-\d{4})\|(\d{9,12})\|([a-f0-9]{24})\z/i))
+    if (m = qr_raw.match(/VULCAN26\|(VL26-\d{4,6})\|(\d{9,12})\|([a-f0-9]{24})/i))
       target_id = m[1].upcase
       token_exp = m[2].to_i
       sig = m[3].downcase
@@ -1222,7 +1765,7 @@ server.mount_proc "/api/admin/verify-qr" do |req, res|
         log_event("info", "qr_expired", { enrollment_id: target_id })
         next json_response(req, res, 403, { ok: false, verdict: "expired", error: "TICKET EXPIRED — 10-day validity window has ended." })
       end
-    elsif (m_id = qr_raw.upcase.match(/\A(VL26-\d{4})\z/))
+    elsif (m_id = qr_raw.upcase.match(/(VL26-\d{4,6})/))
       target_id = m_id[1]
     else
       next json_response(req, res, 400, { ok: false, verdict: "invalid", error: "Unrecognized QR format." })
@@ -1337,7 +1880,7 @@ server.mount_proc "/api/admin/links" do |req, res|
         end
       end
 
-      %w[linkedin instagram github x].each do |key|
+      %w[instagram linkedin youtube facebook collegeWebsite registrationUrl googleMaps github x].each do |key|
         raw = body.key?(key) ? body[key] : ""
         unless raw.is_a?(String)
           errors << key
@@ -1401,7 +1944,10 @@ server.mount_proc "/api/admin/site-config" do |req, res|
         next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
       end
 
-      allowed_root_keys = %w[site intro hero about events schedule speakers sponsors video footer]
+      allowed_root_keys = %w[
+        site navigation intro hero infoStrip about whyParticipate
+        events schedule people speakers sponsors banner gallery video contact signal footer
+      ]
       body, err_msg, err_code = parse_strict_json(req, allowed_keys: allowed_root_keys, max_bytes: MAX_CONFIG_BODY_BYTES)
       next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
 
@@ -1436,7 +1982,11 @@ server.mount_proc "/api/admin/upload-video" do |req, res|
       next json_response(req, res, 413, { ok: false, error: "Video must be between 1 byte and 50 MB." })
     end
 
-    raw = req.body.to_s.b
+    raw = begin
+      read_capped_body(req, MAX_VIDEO_UPLOAD_BYTES)
+    rescue PayloadTooLargeError
+      next json_response(req, res, 413, { ok: false, error: "Video must be between 1 byte and 50 MB." })
+    end
     if raw.bytesize <= 12 || raw.bytesize > MAX_VIDEO_UPLOAD_BYTES
       next json_response(req, res, 413, { ok: false, error: "Video payload size out of bounds." })
     end
@@ -1464,6 +2014,187 @@ server.mount_proc "/api/admin/upload-video" do |req, res|
     public_url = "/videos/#{safe_name}"
     log_event("info", "admin_video_uploaded", { file: safe_name, bytes: raw.bytesize })
     json_response(req, res, 201, { ok: true, url: public_url })
+  end
+end
+
+# Protected Admin Gallery Image Upload (PNG / JPEG / WebP Magic-Byte Check + 8MB Cap)
+server.mount_proc "/api/admin/upload-image" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("admin_upload:#{ip}", limit: 30, window_sec: 300)
+      next json_response(req, res, 429, { ok: false, error: "Too many uploads. Try again shortly." })
+    end
+
+    unless authorized_admin?(req, require_csrf: true)
+      next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+    end
+
+    content_len = req["Content-Length"].to_i
+    if content_len <= 0 || content_len > MAX_IMAGE_UPLOAD_BYTES
+      next json_response(req, res, 413, { ok: false, error: "Image must be between 1 byte and 8 MB." })
+    end
+
+    raw = begin
+      read_capped_body(req, MAX_IMAGE_UPLOAD_BYTES)
+    rescue PayloadTooLargeError
+      next json_response(req, res, 413, { ok: false, error: "Image must be between 1 byte and 8 MB." })
+    end
+    if raw.bytesize <= 12 || raw.bytesize > MAX_IMAGE_UPLOAD_BYTES
+      next json_response(req, res, 413, { ok: false, error: "Image payload size out of bounds." })
+    end
+
+    is_png = raw.bytesize >= 8 && raw.byteslice(0, 8) == "\x89PNG\r\n\x1A\n".b
+    is_jpg = raw.bytesize >= 3 && raw.byteslice(0, 3) == "\xFF\xD8\xFF".b
+    is_webp = raw.bytesize >= 12 && raw.byteslice(0, 4) == "RIFF".b && raw.byteslice(8, 4) == "WEBP".b
+    unless is_png || is_jpg || is_webp
+      next json_response(req, res, 400, { ok: false, error: "Unsupported image format. Only PNG, JPEG, or WebP files are allowed." })
+    end
+
+    ext = is_png ? ".png" : (is_jpg ? ".jpg" : ".webp")
+    FileUtils.mkdir_p(MEDIA_DIR)
+    safe_name = "#{SecureRandom.hex(12)}#{ext}"
+    dest = File.join(MEDIA_DIR, safe_name)
+    tmp = "#{dest}.tmp.#{Process.pid}"
+
+    begin
+      File.binwrite(tmp, raw)
+      File.rename(tmp, dest)
+    ensure
+      File.delete(tmp) if File.exist?(tmp)
+    end
+
+    public_url = "/media/#{safe_name}"
+    log_event("info", "admin_image_uploaded", { file: safe_name, bytes: raw.bytesize })
+    json_response(req, res, 201, { ok: true, url: public_url })
+  end
+end
+
+# Public Contact Form Submission (Real Delivery + Validation + Duplicate/Spam Guard)
+server.mount_proc "/api/contact" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "POST"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+
+    ip = client_ip(req)
+    if rate_limited?("contact_submit:#{ip}", limit: 6, window_sec: 600)
+      next json_response(req, res, 429, { ok: false, error: "Too many contact requests. Please wait before trying again." })
+    end
+
+    allowed_contact_keys = %w[fullName email phone organisation subject message website]
+    body, err_msg, err_code = parse_strict_json(req, allowed_keys: allowed_contact_keys, max_bytes: MAX_JSON_BODY_BYTES)
+    next json_response(req, res, err_code, { ok: false, error: err_msg }) if err_msg
+
+    # Honeypot spam check
+    unless body["website"].to_s.strip.empty?
+      next json_response(req, res, 400, { ok: false, error: "Submission rejected." })
+    end
+
+    full_name = sanitize_text(body["fullName"], 100)
+    email = sanitize_text(body["email"], 120)&.downcase
+    phone = sanitize_text(body["phone"], 28)
+    org = sanitize_text(body["organisation"], 140)
+    subject = sanitize_text(body["subject"], 160)
+    msg_raw = body["message"].is_a?(String) ? body["message"].encode("UTF-8", invalid: :replace, undef: :replace, replace: "").gsub(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, "").strip : ""
+
+    errors = []
+    errors << "Full name is required" unless full_name
+    errors << "Valid email address is required" unless email && email.match?(/\A[^@\s]+@[^@\s]+\.[^@\s]+\z/)
+    errors << "Valid phone number (7–16 digits) is required" unless phone && phone.gsub(/\D/, "").length.between?(7, 16)
+    errors << "College / Organisation is required" unless org
+    errors << "Subject is required" unless subject
+    errors << "Message must be between 10 and 2000 characters" unless msg_raw.length.between?(10, 2000)
+
+    unless errors.empty?
+      next json_response(req, res, 400, { ok: false, error: errors.join(" · ") })
+    end
+
+    fp = Digest::SHA256.hexdigest("#{email}|#{subject.downcase}|#{msg_raw.downcase}")
+    now_iso = Time.now.utc.iso8601
+    dup_detected = false
+
+    cfg = CONFIG_MUTEX.synchronize { read_site_config }
+    links = LINKS_MUTEX.synchronize { read_links }
+    to_email = ENV.fetch("CONTACT_TO_EMAIL", "").strip
+    to_email = cfg.dig("contact", "receivingEmail").to_s.strip if to_email.empty?
+    to_email = links["contactEmail"].to_s.strip if to_email.empty?
+    to_email = "contact@vulcan26.org" if to_email.empty?
+
+    enquiry = {
+      "id" => "ENQ-#{SecureRandom.hex(4).upcase}",
+      "fullName" => full_name,
+      "email" => email,
+      "phone" => phone,
+      "organisation" => org,
+      "subject" => subject,
+      "message" => msg_raw,
+      "toEmail" => to_email,
+      "fingerprint" => fp,
+      "deliveryStatus" => "pending",
+      "provider" => "",
+      "createdAt" => now_iso
+    }
+
+    response_status = 500
+    response_payload = { ok: false, error: "Unexpected error" }
+
+    ENQUIRY_MUTEX.synchronize do
+      existing = read_enquiries
+      cutoff = Time.now.to_i - 600
+      dup_detected = existing.any? do |item|
+        item["fingerprint"] == fp && (Time.parse(item["createdAt"].to_s).to_i >= cutoff rescue false)
+      end
+      if dup_detected
+        response_status = 409
+        response_payload = { ok: false, error: "This exact enquiry was already submitted recently. Please wait before resending." }
+      else
+        delivered, provider, err_detail = deliver_contact_email(to_email: to_email, enquiry: enquiry)
+        enquiry["deliveryStatus"] = delivered ? "delivered" : "failed"
+        enquiry["provider"] = provider.to_s
+        enquiry["deliveryError"] = err_detail.to_s if err_detail
+        write_enquiries([enquiry] + existing)
+        if delivered
+          log_event("info", "contact_delivered", { id: enquiry["id"], provider: provider })
+          response_status = 200
+          response_payload = {
+            ok: true,
+            delivered: true,
+            provider: provider,
+            referenceId: enquiry["id"],
+            message: "Your enquiry was delivered to our team (#{enquiry['id']})."
+          }
+        else
+          log_event("warn", "contact_delivery_failed", { id: enquiry["id"] })
+          response_status = 503
+          response_payload = {
+            ok: false,
+            delivered: false,
+            error: err_detail || "Unable to deliver email right now.",
+            referenceId: enquiry["id"]
+          }
+        end
+      end
+    end
+
+    json_response(req, res, response_status, response_payload)
+  end
+end
+
+# Protected Admin Enquiries List
+server.mount_proc "/api/admin/enquiries" do |req, res|
+  with_concurrency_and_errors(req, res) do
+    unless req.request_method == "GET"
+      next json_response(req, res, 405, { ok: false, error: "Method not allowed" })
+    end
+    unless authorized_admin?(req)
+      next json_response(req, res, 401, { ok: false, error: "Unauthorized" })
+    end
+    items = ENQUIRY_MUTEX.synchronize { read_enquiries }
+    json_response(req, res, 200, { ok: true, enquiries: items })
   end
 end
 
@@ -1528,12 +2259,31 @@ server.mount_proc "/" do |req, res|
       next
     end
 
+    # Serve uploaded gallery images safely (/media/<hex>.(png|jpg|webp))
+    if (im = clean_path.match(/\A\/media\/([A-Za-z0-9_-]{1,64}\.(png|jpg|webp))\z/))
+      media_path = File.expand_path(File.join(MEDIA_DIR, im[1]))
+      unless media_path.start_with?(MEDIA_DIR + File::SEPARATOR) && File.file?(media_path)
+        res.status = 404
+        apply_security_headers(res)
+        res.body = "Not Found"
+        next
+      end
+      mime = im[2] == "png" ? "image/png" : (im[2] == "jpg" ? "image/jpeg" : "image/webp")
+      res.status = 200
+      res["Content-Type"] = mime
+      res["Cache-Control"] = "public, max-age=300"
+      apply_security_headers(res)
+      res.body = req.request_method == "HEAD" ? "" : File.binread(media_path)
+      next
+    end
+
     entry = PUBLIC_STATIC_FILES[clean_path]
     unless entry
-      forbidden = clean_path.end_with?(".json", ".rb", ".env", ".key", ".pem", ".sql", ".bak", ".yml", ".yaml") ||
-                  clean_path.start_with?("/.") ||
-                  clean_path.include?("/.") ||
-                  %w[/1 /design /sec /introx].include?(clean_path)
+      lower_path = clean_path.downcase
+      forbidden = lower_path.end_with?(".json", ".rb", ".env", ".key", ".pem", ".sql", ".bak", ".yml", ".yaml") ||
+                  lower_path.start_with?("/.") ||
+                  lower_path.include?("/.") ||
+                  %w[/1 /2 /design /sec /introx /api/2].include?(lower_path)
       status_code = forbidden ? 403 : 404
       res.status = status_code
       res["Content-Type"] = "text/plain; charset=utf-8"

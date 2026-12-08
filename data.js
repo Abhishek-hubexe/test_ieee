@@ -24,6 +24,17 @@ window.DEFAULT_SITE_CONFIG = {
     copyright: "© 2026 VULCAN '26 Technical Symposium · IEEE Student Branch. All rights reserved.",
   },
 
+  navigation: {
+    homeLabel: "Home",
+    galleryLabel: "Gallery",
+    contactLabel: "Contact",
+    registerLabel: "Register Now",
+    homeTarget: "#home",
+    galleryTarget: "#gallery",
+    contactTarget: "#contact",
+    registerTarget: "#register",
+  },
+
   intro: {
     presentsText: "PRESENTS",
     mainTagline: "WHERE INNOVATION MEETS THE FUTURE",
@@ -68,16 +79,22 @@ window.DEFAULT_SITE_CONFIG = {
 
   hero: {
     kicker: "EDITION IV // CINEMATIC TECHNICAL CONVERGENCE",
-    headline: "THE FUTURE IS BUILT BY INNOVATORS.",
+    headline: "THE FUTURE BELONGS TO THOSE WHO CREATE IT.",
     description:
       "Discover technology, challenge conventional thinking, connect with innovators, and turn your ideas into reality.",
-    primaryCta: "EXPLORE EVENTS",
+    primaryCta: "EXPLORE THE EVENT",
     secondaryCta: "REGISTER NOW",
+  },
+
+  infoStrip: {
+    statusLabel: "REGISTRATION OPEN",
+    categoryLabel: "NATIONAL TECHNICAL SYMPOSIUM",
+    countdownTag: "EDITION IV // LIVE SIGNAL",
   },
 
   about: {
     eyebrow: "01 // MANIFESTO",
-    heading: "MORE THAN JUST AN EVENT.",
+    heading: "NOT JUST AN EVENT. A MOVEMENT.",
     lead:
       "VULCAN '26 is a full-spectrum engineering chronicle inspired by the Roman forge—where raw concepts are hammered into working systems through competition, mentorship, and hands-on craft.",
     vision:
@@ -100,6 +117,37 @@ window.DEFAULT_SITE_CONFIG = {
       },
     ],
   },
+
+  whyParticipate: [
+    {
+      index: "01",
+      title: "LEARN",
+      subtitle: "Explore New Technologies",
+      text: "Dive deep into deterministic AI, embedded silicon, robotics firmware, and systems architecture with hands-on sessions.",
+      illustration: "chip",
+    },
+    {
+      index: "02",
+      title: "BUILD",
+      subtitle: "Turn Ideas Into Practical Projects",
+      text: "Move beyond slide decks with hardware benches, live sandboxes, and 24-hour engineering build sprints.",
+      illustration: "terminal",
+    },
+    {
+      index: "03",
+      title: "COMPETE",
+      subtitle: "Test Your Technical Abilities",
+      text: "Benchmark your code, circuits, and autonomous bots against top collegiate teams under live stage scoring.",
+      illustration: "robot",
+    },
+    {
+      index: "04",
+      title: "CONNECT",
+      subtitle: "Meet Innovators & Professionals",
+      text: "Exchange feedback with industry jury panels, research mentors, faculty advisors, and fellow builders.",
+      illustration: "satellite",
+    },
+  ],
 
   events: [
     {
@@ -358,12 +406,12 @@ window.DEFAULT_SITE_CONFIG = {
   ],
 
   video: {
-    eyebrow: "04 // FILM ARCHIVE",
-    heading: "EVENT REEL & HIGHLIGHTS",
+    eyebrow: "05 // COMMON ARCHIVE NEXUS",
+    heading: "IMAGES & CINEMA ARCHIVE",
     title: "VULCAN '26 — Official Symposium Film",
     description:
-      "Click anywhere on the player to play or pause, drag the timeline scrubber, or jump directly to any timestamp below.",
-    videoUrl: "demo",
+      "One shared transmission anchor splitting cleanly into dedicated Photography Stills & Cinema Reels sections—locked crisp with zero distortion.",
+    videoUrl: "",
     aspectRatio: "auto",
     durationSeconds: 30,
     chapters: [
@@ -374,10 +422,118 @@ window.DEFAULT_SITE_CONFIG = {
     ],
   },
 
+  people: {
+    chiefGuests: [
+      {
+        name: "Dr. R. Subramanian",
+        designation: "Keynote Dignitary · Chief Guest",
+        bio: "Keynote address on deterministic systems, open hardware, and student engineering initiatives.",
+        imageUrl: "",
+      },
+    ],
+    speakers: [
+      {
+        name: "Ananya Deshmukh",
+        designation: "Principal Systems Architect",
+        bio: "Session lead for Distributed Edge Systems & Silicon Telemetry.",
+        imageUrl: "",
+      },
+      {
+        name: "Karthik Krishnan",
+        designation: "Robotics & Autonomy Lead",
+        bio: "Hands-on workshop director covering embedded real-time control loops.",
+        imageUrl: "",
+      },
+    ],
+    judges: [
+      {
+        name: "Prof. Meenakshi Iyer",
+        designation: "Hardware & Prototyping Evaluator",
+        bio: "Evaluates architecture originality, live bench execution, and reliability.",
+        imageUrl: "",
+      },
+    ],
+    mentors: [
+      {
+        name: "Rohan Kulkarni",
+        designation: "Full-Stack & AI Floor Mentor",
+        bio: "Guides Hackathon and AI Inference squads through 24-hour sprint checkpoints.",
+        imageUrl: "",
+      },
+    ],
+  },
+
   sponsors: [],
 
+  banner: {
+    eyebrow: "07 // TRANSMISSION CLOSING",
+    heading: "READY TO MAKE YOUR MARK?",
+    description: "Your ideas deserve a bigger stage. Be part of the experience.",
+    ctaLabel: "REGISTER NOW",
+    ctaUrl: "#register",
+  },
+
+  gallery: {
+    eyebrow: "ARCHIVE REEL // VISUAL CHRONICLES",
+    heading: "THE MOMENTS THAT DEFINE US.",
+    subtext:
+      "Every innovation has a story. Explore the moments, people, projects and experiences that make this event unforgettable.",
+    items: [],
+    videos: [],
+  },
+
+  contact: {
+    eyebrow: "TRANSMISSION DESK // DIRECT LINE",
+    heading: "LET'S START A CONVERSATION.",
+    subtext: "Have a question, an idea, or need assistance? We'd love to hear from you.",
+    receivingEmail: "contact@vulcan26.org",
+    address: "Central Tech Auditorium & Innovation Block, Engineering Campus",
+    mapEmbedUrl: "",
+    googleMapsUrl: "",
+    desks: [
+      {
+        deskTitle: "GENERAL ENQUIRIES",
+        name: "Faculty & Student Coordination Desk",
+        designation: "Symposium General Desk",
+        email: "contact@vulcan26.org",
+        phone: "+91 00000 00001",
+      },
+      {
+        deskTitle: "EVENT COORDINATION",
+        name: "Technical Events Coordination Team",
+        designation: "Competitions & Floor Ops",
+        email: "events@vulcan26.org",
+        phone: "+91 00000 00002",
+      },
+      {
+        deskTitle: "REGISTRATION SUPPORT",
+        name: "Pass & Check-In Desk",
+        designation: "Team & QR Pass Queries",
+        email: "register@vulcan26.org",
+        phone: "+91 00000 00003",
+      },
+      {
+        deskTitle: "TECHNICAL SUPPORT",
+        name: "Systems & Infrastructure Desk",
+        designation: "Labs, Hardware & Web Ops",
+        email: "tech@vulcan26.org",
+        phone: "+91 00000 00004",
+      },
+    ],
+  },
+
+  signal: {
+    enabled: true,
+    title: "THE EVENT SIGNAL",
+    nodes: [
+      { code: "SIGNAL 01", label: "DISCOVER", target: "about", page: "home" },
+      { code: "SIGNAL 02", label: "INNOVATE", target: "events", page: "home" },
+      { code: "SIGNAL 03", label: "COMPETE", target: "schedule", page: "home" },
+      { code: "SIGNAL 04", label: "CONNECT", target: "gallery", page: "gallery" },
+    ],
+  },
+
   footer: {
-    shortDescription:
-      "A cinematic retro-vintage technical symposium where engineering rigor, newspaper editorial craft, and live innovation converge.",
+    shortDescription: "",
   },
 };

@@ -65,12 +65,13 @@
     <!-- Navigation Tabs -->
     <nav class="admin-tabs" aria-label="Admin sections">
       <button type="button" class="admin-tab active" data-tab="roster">Registrations</button>
+      <button type="button" class="admin-tab" data-tab="enquiries">Enquiries</button>
       <button type="button" class="admin-tab" data-tab="scanner">Venue QR Scanner</button>
-      <button type="button" class="admin-tab" data-tab="branding">Site &amp; Intro</button>
-      <button type="button" class="admin-tab" data-tab="events">Events (Add / Edit / Order)</button>
-      <button type="button" class="admin-tab" data-tab="schedule">Schedule &amp; Sponsors</button>
-      <button type="button" class="admin-tab" data-tab="video">Event Video</button>
-      <button type="button" class="admin-tab" data-tab="links">Contact &amp; Social Links</button>
+      <button type="button" class="admin-tab" data-tab="branding">Site, Nav &amp; Signal</button>
+      <button type="button" class="admin-tab" data-tab="events">Events (Add / Edit)</button>
+      <button type="button" class="admin-tab" data-tab="schedule">Schedule Manager</button>
+      <button type="button" class="admin-tab" data-tab="video">Media Hub (Images &amp; Videos)</button>
+      <button type="button" class="admin-tab" data-tab="links">Contact, Map &amp; Socials</button>
     </nav>
 
     <main class="admin-main">
@@ -130,6 +131,33 @@
         </div>
       </section>
 
+      <!-- TAB: CONTACT ENQUIRIES -->
+      <section class="tab-panel" id="panel-enquiries" hidden>
+        <div class="floating-panel">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">INCOMING CONTACT FORM SUBMISSIONS &amp; EMAIL LOG</span>
+              <h2 class="panel-title">CONTACT ENQUIRIES INBOX</h2>
+            </div>
+            <button type="button" class="btn-outline-sm" id="btn-refresh-enquiries">Refresh Inbox</button>
+          </div>
+          <div class="table-wrap">
+            <table class="roster-table">
+              <thead>
+                <tr>
+                  <th>Ref ID &amp; Time</th>
+                  <th>Sender</th>
+                  <th>Organisation</th>
+                  <th>Subject &amp; Message</th>
+                  <th>Delivery Status</th>
+                </tr>
+              </thead>
+              <tbody id="enquiries-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB 2: SITE, INTRO & COPY CUSTOMIZATION -->
       <section class="tab-panel" id="panel-branding" hidden>
         <form id="cms-branding-form" class="floating-panel cms-form">
@@ -156,9 +184,23 @@
 
           <div class="cms-field"><label>Hero Description</label><textarea id="cfg-heroDescription" rows="2"></textarea></div>
           <div class="cms-field"><label>About Lead Paragraph</label><textarea id="cfg-aboutLead" rows="2"></textarea></div>
-          <div class="cms-field"><label>Footer Short Description</label><textarea id="cfg-footerDesc" rows="2"></textarea></div>
 
-          <div class="cms-subhead">INTRO SCENE 4 TITLE CARDS (EDITABLE SEQUENCE)</div>
+          <div class="cms-subhead">INFO STRIP, NAVIGATION &amp; FINAL BANNER</div>
+          <div class="cms-grid-2">
+            <div class="cms-field"><label>Registration Status Badge</label><input type="text" id="cfg-stripStatus" placeholder="REGISTRATION OPEN" /></div>
+            <div class="cms-field"><label>Event Category Label</label><input type="text" id="cfg-stripCategory" placeholder="NATIONAL TECHNICAL SYMPOSIUM" /></div>
+            <div class="cms-field"><label>Nav: Home Label</label><input type="text" id="cfg-navHome" /></div>
+            <div class="cms-field"><label>Nav: Gallery Label</label><input type="text" id="cfg-navGallery" /></div>
+            <div class="cms-field"><label>Nav: Contact Label</label><input type="text" id="cfg-navContact" /></div>
+            <div class="cms-field"><label>Nav: Register Button Label</label><input type="text" id="cfg-navRegister" /></div>
+            <div class="cms-field"><label>Final Banner Heading</label><input type="text" id="cfg-bannerHeading" /></div>
+            <div class="cms-field"><label>Final Banner Description</label><input type="text" id="cfg-bannerDesc" /></div>
+          </div>
+
+          <div class="cms-subhead">THE EVENT SIGNAL SYSTEM (4 EDITORIAL NODES)</div>
+          <div id="cms-signal-nodes-list" class="cms-stack"></div>
+
+          <div class="cms-subhead">INTRO SCENE 4 TITLE CARDS</div>
           <div id="cms-intro-cards-list" class="cms-stack"></div>
         </form>
       </section>
@@ -180,7 +222,7 @@
         </div>
       </section>
 
-      <!-- TAB 4: SCHEDULE, SPEAKERS & SPONSORS -->
+      <!-- TAB 4: SCHEDULE -->
       <section class="tab-panel" id="panel-schedule" hidden>
         <div class="floating-panel">
           <div class="panel-head-split">
@@ -192,17 +234,6 @@
           </div>
           <div id="cms-schedule-list" class="cms-stack"></div>
         </div>
-
-        <div class="floating-panel panel-gap">
-          <div class="panel-head-split">
-            <div><span class="mono-xs">OPTIONAL PARTNERS (HIDDEN WHEN EMPTY)</span><h2 class="panel-title">SPONSORS MANAGER</h2></div>
-            <div class="row-actions">
-              <button type="button" class="btn-outline-sm" id="btn-add-sponsor">+ Add Sponsor</button>
-              <button type="button" class="btn-solid-sm" id="btn-save-sponsors">Publish Sponsors →</button>
-            </div>
-          </div>
-          <div id="cms-sponsors-list" class="cms-stack"></div>
-        </div>
       </section>
 
       <!-- TAB 5: EVENT VIDEO & TIMESTAMP CHAPTERS -->
@@ -213,7 +244,10 @@
               <span class="mono-xs">UPLOAD MP4/WEBM OR PASTE YOUTUBE/VIMEO/MP4 URL</span>
               <h2 class="panel-title">EVENT VIDEO &amp; TIMESTAMPS</h2>
             </div>
-            <button type="button" class="btn-solid-sm" id="btn-save-video">Publish Video →</button>
+            <div class="row-actions">
+              <button type="button" class="btn-outline-sm" id="btn-clear-video">Clear Video</button>
+              <button type="button" class="btn-solid-sm" id="btn-save-video">Publish Video →</button>
+            </div>
           </div>
 
           <div class="cms-item-card">
@@ -226,18 +260,48 @@
           </div>
 
           <div class="cms-grid-2">
-            <div class="cms-field"><label for="vid-url">Active Video URL ("demo" for built-in reel)</label><input type="text" id="vid-url" placeholder="/videos/event.mp4 or https://youtube.com/watch?v=..." /></div>
+            <div class="cms-field"><label for="vid-url">Active Video URL (Blank = Empty / Hidden)</label><input type="text" id="vid-url" placeholder="/videos/event.mp4 or https://youtube.com/watch?v=..." /></div>
             <div class="cms-field"><label for="vid-title">Video Title</label><input type="text" id="vid-title" /></div>
             <div class="cms-field"><label for="vid-aspect">Aspect Ratio Mode (Auto fits 9:16, 16:9, 1:1, 4:5)</label><select id="vid-aspect"><option value="auto">Auto Detect From Video (Recommended)</option><option value="9:16">9:16 Vertical Reel / Shorts</option><option value="16:9">16:9 Widescreen Cinema</option><option value="4:5">4:5 Portrait Feed</option><option value="1:1">1:1 Square</option><option value="4:3">4:3 Classic</option></select></div>
             <div class="cms-field"><label for="vid-dur">Preview Duration (Seconds)</label><input type="number" id="vid-dur" min="5" max="7200" /></div>
             <div class="cms-field"><label for="vid-desc">Section Caption</label><input type="text" id="vid-desc" /></div>
           </div>
 
-          <div class="panel-head-split cms-subhead-row">
-            <div class="cms-subhead cms-subhead-clean">TIMESTAMP CHAPTERS (CLICKABLE SCRUB TARGETS)</div>
+          <div class="panel-head-split cms-subhead-row" hidden>
+            <div class="cms-subhead cms-subhead-clean">TIMESTAMP CHAPTERS (HOME FEATURED FILM)</div>
             <button type="button" class="btn-outline-sm" id="btn-add-chapter">+ Add Timestamp</button>
           </div>
-          <div id="cms-chapters-list" class="cms-stack"></div>
+          <div id="cms-chapters-list" class="cms-stack" hidden></div>
+        </div>
+
+        <div class="floating-panel panel-gap cms-form">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">PHOTO ARCHIVE &amp; LIGHTBOX ITEMS</span>
+              <h2 class="panel-title">GALLERY PHOTOS MANAGER</h2>
+            </div>
+            <div class="row-actions">
+              <label class="btn-outline-sm scanner-upload-btn" for="gal-quick-photo-upload">+ Upload Photo(s) ↑</label>
+              <input type="file" id="gal-quick-photo-upload" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <button type="button" class="btn-outline-sm" id="btn-add-gal-photo">+ Add Photo by URL</button>
+              <button type="button" class="btn-solid-sm" id="btn-save-gallery">Publish Images &amp; Videos →</button>
+            </div>
+          </div>
+          <div class="cms-grid-2">
+            <div class="cms-field"><label>Gallery Page Heading</label><input type="text" id="gal-cfg-heading" /></div>
+            <div class="cms-field"><label>Gallery Subtext</label><input type="text" id="gal-cfg-subtext" /></div>
+          </div>
+          <div id="cms-gallery-photos-list" class="cms-stack"></div>
+
+          <div class="panel-head-split cms-subhead-row">
+            <div class="cms-subhead cms-subhead-clean">VIDEO REELS ARCHIVE (SHOWS WHEN ADDED OR UPLOADED)</div>
+            <div class="row-actions">
+              <label class="btn-outline-sm scanner-upload-btn" for="gal-quick-video-upload">+ Upload Video(s) ↑</label>
+              <input type="file" id="gal-quick-video-upload" accept="video/mp4,video/webm" multiple hidden />
+              <button type="button" class="btn-outline-sm" id="btn-add-gal-video">+ Add Video by URL</button>
+            </div>
+          </div>
+          <div id="cms-gallery-videos-list" class="cms-stack"></div>
         </div>
       </section>
 
@@ -313,9 +377,14 @@
 
           <form id="admin-links-form" class="links-form" novalidate>
             <div class="links-grid">
-              <div class="link-field"><label for="link-email">Contact Email</label><input type="email" id="link-email" name="contactEmail" /></div>
-              <div class="link-field"><label for="link-linkedin">LinkedIn URL</label><input type="url" id="link-linkedin" name="linkedin" /></div>
+              <div class="link-field"><label for="link-email">Receiving / Official Email</label><input type="email" id="link-email" name="contactEmail" /></div>
               <div class="link-field"><label for="link-instagram">Instagram URL</label><input type="url" id="link-instagram" name="instagram" /></div>
+              <div class="link-field"><label for="link-linkedin">LinkedIn URL</label><input type="url" id="link-linkedin" name="linkedin" /></div>
+              <div class="link-field"><label for="link-youtube">YouTube URL</label><input type="url" id="link-youtube" name="youtube" /></div>
+              <div class="link-field"><label for="link-facebook">Facebook URL</label><input type="url" id="link-facebook" name="facebook" /></div>
+              <div class="link-field"><label for="link-college">Official College Website URL</label><input type="url" id="link-college" name="collegeWebsite" /></div>
+              <div class="link-field"><label for="link-regurl">External Registration URL (Optional)</label><input type="url" id="link-regurl" name="registrationUrl" /></div>
+              <div class="link-field"><label for="link-maps">Google Maps Location URL</label><input type="url" id="link-maps" name="googleMaps" /></div>
               <div class="link-field"><label for="link-github">GitHub URL</label><input type="url" id="link-github" name="github" /></div>
               <div class="link-field"><label for="link-x">X / Twitter URL</label><input type="url" id="link-x" name="x" /></div>
             </div>
@@ -323,6 +392,24 @@
               <button type="submit" class="btn-solid-sm">Save &amp; Publish Links →</button>
             </div>
           </form>
+        </section>
+
+        <section class="floating-panel panel-gap cms-form">
+          <div class="panel-head-split">
+            <div>
+              <span class="mono-xs">CONTACT PAGE CONTENT, MAP &amp; ORGANIZER DESKS</span>
+              <h2 class="panel-title">CONTACT DESKS &amp; LOCATION</h2>
+            </div>
+            <button type="button" class="btn-solid-sm" id="btn-save-contact-cfg">Publish Contact Settings →</button>
+          </div>
+          <div class="cms-grid-2">
+            <div class="cms-field"><label>Contact Page Heading</label><input type="text" id="ct-heading" /></div>
+            <div class="cms-field"><label>Contact Page Subtext</label><input type="text" id="ct-subtext" /></div>
+            <div class="cms-field"><label>Full Venue Address</label><input type="text" id="ct-address" /></div>
+            <div class="cms-field"><label>Map Embed URL (OpenStreetMap / Google Maps Embed)</label><input type="url" id="ct-mapembed" placeholder="https://www.openstreetmap.org/export/embed.html?..." /></div>
+          </div>
+          <div class="cms-subhead">4 DEDICATED CONTACT DESKS</div>
+          <div id="cms-contact-desks-list" class="cms-stack"></div>
         </section>
       </section>
     </main>

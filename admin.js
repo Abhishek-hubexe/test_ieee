@@ -75,6 +75,7 @@
     if (loginView) loginView.hidden = true;
     if (consoleView) consoleView.hidden = false;
     fetchEnrollments();
+    fetchEnquiries();
     fetchLinks();
     fetchCmsConfig();
     if (!pollTimer) pollTimer = setInterval(fetchEnrollments, 5000);
@@ -254,18 +255,136 @@
   /* --------------------------------------------------------------------------
      2. Dynamic CMS Config (Site, Intro, Events, Schedule, Speakers, Sponsors)
      -------------------------------------------------------------------------- */
+  function mergeCmsConfig(base, override) {
+    if (!override || typeof override !== "object") return JSON.parse(JSON.stringify(base));
+    const out = JSON.parse(JSON.stringify(base));
+    ["site", "navigation", "intro", "hero", "infoStrip", "about", "people", "banner", "gallery", "video", "contact", "signal", "footer"].forEach((k) => {
+      if (override[k] && typeof override[k] === "object" && !Array.isArray(override[k])) {
+        out[k] = Object.assign({}, out[k] || {}, override[k]);
+      }
+    });
+    ["events", "schedule", "sponsors", "whyParticipate"].forEach((k) => {
+      if (Array.isArray(override[k])) out[k] = override[k];
+    });
+    if (override.intro && Array.isArray(override.intro.cards)) out.intro.cards = override.intro.cards;
+    if (override.video && Array.isArray(override.video.chapters)) out.video.chapters = override.video.chapters;
+    if (override.gallery && Array.isArray(override.gallery.items)) out.gallery.items = override.gallery.items;
+    if (override.gallery && Array.isArray(override.gallery.videos)) out.gallery.videos = override.gallery.videos;
+    if (override.contact && Array.isArray(override.contact.desks)) out.contact.desks = override.contact.desks;
+    if (override.signal && Array.isArray(override.signal.nodes)) out.signal.nodes = override.signal.nodes;
+    return out;
+  }
+
+  async function fetchEnquiries() {
+    const tbody = document.getElementById("enquiries-tbody");
+    if (!tbody) return;
+    try {
+      const data = await apiFetch("/api/admin/enquiries", { method: "GET" });
+      const items = Array.isArray(data.enquiries) ? data.enquiries : [];
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">No contact enquiries submitted yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items
+        .map(
+          (item) => `
+            <tr>
+              <td><strong>${escapeHtml(item.id)}</strong><br /><span class="mono-xs">${escapeHtml(String(item.createdAt || "").slice(0, 19).replace("T", " "))}</span></td>
+              <td><strong>${escapeHtml(item.fullName)}</strong><br /><span class="mono-xs">${escapeHtml(item.email)}</span><br /><span class="mono-xs">${escapeHtml(item.phone)}</span></td>
+              <td>${escapeHtml(item.organisation)}</td>
+              <td><strong>${escapeHtml(item.subject)}</strong><br /><span>${escapeHtml(item.message)}</span></td>
+              <td><span class="status-badge">${escapeHtml(String(item.deliveryStatus || "pending").toUpperCase())}${item.provider ? ` (${escapeHtml(item.provider)})` : ""}</span>${item.deliveryError ? `<br /><span class="mono-xs">${escapeHtml(item.deliveryError)}</span>` : ""}</td>
+            </tr>
+          `
+        )
+        .join("");
+    } catch (_) {}
+  }
+
+  async function compressImageToDataUrl(file) {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Could not read file."));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Invalid image file."));
+      i.src = dataUrl;
+    });
+    const maxDim = 1920;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const cvs = document.createElement("canvas");
+    cvs.width = Math.max(1, Math.round((img.width || 800) * scale));
+    cvs.height = Math.max(1, Math.round((img.height || 600) * scale));
+    const ctx = cvs.getContext("2d");
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, cvs.width, cvs.height);
+    }
+    return cvs.toDataURL("image/jpeg", 0.9);
+  }
+
+  async function uploadGalleryVideoFile(file) {
+    if (!file) return "";
+    if (file.size > 50 * 1024 * 1024) {
+      showToast("Video must be <= 50 MB");
+      return "";
+    }
+    try {
+      const res = await fetchWithTimeout("/api/admin/upload-video", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken, "Content-Type": "application/octet-stream" },
+        body: file,
+      }, 60000);
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.ok && body.url) return body.url;
+      showToast(body.error || "Video upload requires localhost storage or hosted URL.");
+    } catch (e) {
+      showToast(e.message || "Video upload failed");
+    }
+    return "";
+  }
+
+  async function uploadGalleryPhotoFile(file) {
+    if (!file) return "";
+    if (file.size > 8 * 1024 * 1024) {
+      showToast("Image must be <= 8 MB");
+      return "";
+    }
+    try {
+      const res = await fetchWithTimeout("/api/admin/upload-image", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken, "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      }, 20000);
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.ok && body.url) return body.url;
+    } catch (_) {}
+    try {
+      return await compressImageToDataUrl(file);
+    } catch (e) {
+      showToast(e.message || "Image processing failed");
+      return "";
+    }
+  }
+
   async function fetchCmsConfig() {
     try {
       const res = await apiFetch("/api/admin/site-config", { method: "GET" });
       if (res.ok && res.config && Object.keys(res.config).length > 0) {
-        cmsConfig = Object.assign(JSON.parse(JSON.stringify(BASE_CFG)), res.config);
+        cmsConfig = mergeCmsConfig(BASE_CFG, res.config);
       }
     } catch (_) {}
     renderBrandingForm();
     renderEventsEditor();
     renderScheduleEditor();
     renderVideoEditor();
-    renderSponsorsEditor();
+    renderGalleryEditor();
+    renderContactCfgEditor();
   }
 
   async function saveCmsConfig(successLabel) {
@@ -294,7 +413,31 @@
     setV("cfg-aboutHeading", cmsConfig.about.heading);
     setV("cfg-heroDescription", cmsConfig.hero.description);
     setV("cfg-aboutLead", cmsConfig.about.lead);
-    setV("cfg-footerDesc", cmsConfig.footer.shortDescription);
+    setV("cfg-stripStatus", cmsConfig.infoStrip?.statusLabel || "REGISTRATION OPEN");
+    setV("cfg-stripCategory", cmsConfig.infoStrip?.categoryLabel || "NATIONAL TECHNICAL SYMPOSIUM");
+    setV("cfg-navHome", cmsConfig.navigation?.homeLabel || "Home");
+    setV("cfg-navGallery", cmsConfig.navigation?.galleryLabel || "Gallery");
+    setV("cfg-navContact", cmsConfig.navigation?.contactLabel || "Contact");
+    setV("cfg-navRegister", cmsConfig.navigation?.registerLabel || "Register Now");
+    setV("cfg-bannerHeading", cmsConfig.banner?.heading || "READY TO MAKE YOUR MARK?");
+    setV("cfg-bannerDesc", cmsConfig.banner?.description || "Your ideas deserve a bigger stage. Be part of the experience.");
+
+    const sigWrap = document.getElementById("cms-signal-nodes-list");
+    if (sigWrap) {
+      const nodes = (cmsConfig.signal && cmsConfig.signal.nodes) || [];
+      sigWrap.innerHTML = nodes
+        .map(
+          (n, i) => `
+            <div class="cms-item-card" data-sig-idx="${i}">
+              <div class="cms-grid-2">
+                <div class="cms-field"><label>Signal Code ${i + 1}</label><input type="text" data-k="code" value="${escapeHtml(n.code)}" /></div>
+                <div class="cms-field"><label>Signal Label ${i + 1}</label><input type="text" data-k="label" value="${escapeHtml(n.label)}" /></div>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+    }
 
     const cardsWrap = document.getElementById("cms-intro-cards-list");
     if (cardsWrap) {
@@ -443,7 +586,7 @@
     }
     const v = cmsConfig.video;
     const setV = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ""; };
-    setV("vid-url", v.videoUrl || "demo");
+    setV("vid-url", v.videoUrl === "demo" ? "" : (v.videoUrl || ""));
     setV("vid-title", v.title || "");
     setV("vid-aspect", v.aspectRatio || "auto");
     setV("vid-dur", v.durationSeconds || 30);
@@ -496,47 +639,187 @@
     cmsConfig.video.chapters = list;
   }
 
-  function renderSponsorsEditor() {
-    const wrap = document.getElementById("cms-sponsors-list");
-    if (!wrap) return;
-    const list = Array.isArray(cmsConfig.sponsors) ? cmsConfig.sponsors : [];
-    wrap.innerHTML = list.length
-      ? list
-          .map(
-            (s, idx) => `
-              <div class="cms-item-card" data-spo-idx="${idx}">
-                <div class="cms-item-bar">
-                  <strong>SPONSOR ${idx + 1}</strong>
-                  <button type="button" class="mini-btn" data-spo-del="${idx}">Delete</button>
-                </div>
-                <div class="cms-grid-2">
-                  <div class="cms-field"><label>Sponsor Name</label><input type="text" data-spo-k="name" value="${escapeHtml(s.name)}" /></div>
-                  <div class="cms-field"><label>Tier (Title / Gold / Technical)</label><input type="text" data-spo-k="tier" value="${escapeHtml(s.tier)}" /></div>
+  const GALLERY_CAT_OPTS = ["Previous Events", "Workshops", "Competitions", "Projects", "Campus Moments", "Behind the Scenes"];
+
+  function renderGalleryEditor() {
+    if (!cmsConfig.gallery) cmsConfig.gallery = { heading: "", subtext: "", items: [], videos: [] };
+    const hEl = document.getElementById("gal-cfg-heading");
+    const sEl = document.getElementById("gal-cfg-subtext");
+    if (hEl) hEl.value = cmsConfig.gallery.heading || "";
+    if (sEl) sEl.value = cmsConfig.gallery.subtext || "";
+
+    const pWrap = document.getElementById("cms-gallery-photos-list");
+    if (pWrap) {
+      const photos = Array.isArray(cmsConfig.gallery.items) ? cmsConfig.gallery.items : [];
+      pWrap.innerHTML = photos
+        .map(
+          (item, i) => `
+            <div class="cms-item-card" data-galp-idx="${i}">
+              <div class="cms-item-bar">
+                <strong>PHOTO ITEM ${i + 1} · ${escapeHtml(item.title || "Untitled")}</strong>
+                <div class="row-actions">
+                  <button type="button" class="mini-btn" data-galp-up="${i}">↑</button>
+                  <button type="button" class="mini-btn" data-galp-dn="${i}">↓</button>
+                  <button type="button" class="mini-btn" data-galp-del="${i}">Delete</button>
                 </div>
               </div>
-            `
-          )
-          .join("")
-      : `<div class="mono-xs">No sponsors added (section stays hidden on public site until you add one).</div>`;
+              <div class="cms-grid-2">
+                <div class="cms-field"><label>Title</label><input type="text" data-k="title" value="${escapeHtml(item.title)}" /></div>
+                <div class="cms-field"><label>Category</label><select data-k="category">${GALLERY_CAT_OPTS.map((c) => `<option value="${escapeHtml(c)}" ${item.category === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select></div>
+                <div class="cms-field"><label>Image URL (/media/... or https://...)</label><input type="text" data-k="imageUrl" value="${escapeHtml(item.imageUrl || "")}" /></div>
+                <div class="cms-field"><label>Upload Photo File (PNG/JPG/WebP)</label><input type="file" accept="image/png,image/jpeg,image/webp" data-galp-upload="${i}" /></div>
+                <div class="cms-field"><label>Date / Tag</label><input type="text" data-k="date" value="${escapeHtml(item.date || "")}" /></div>
+                <div class="cms-field"><label>Grid Layout</label><select data-k="layout"><option value="standard" ${item.layout === "standard" ? "selected" : ""}>Standard</option><option value="wide" ${item.layout === "wide" ? "selected" : ""}>Wide (2 Col)</option><option value="tall" ${item.layout === "tall" ? "selected" : ""}>Tall Editorial</option></select></div>
+              </div>
+              <div class="cms-field"><label>Caption</label><input type="text" data-k="caption" value="${escapeHtml(item.caption || "")}" /></div>
+            </div>
+          `
+        )
+        .join("");
 
-    wrap.querySelectorAll("[data-spo-del]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncSponsorsFromDom();
-        cmsConfig.sponsors.splice(Number(btn.getAttribute("data-spo-del")), 1);
-        renderSponsorsEditor();
-      });
-    });
+      pWrap.querySelectorAll("[data-galp-up]").forEach((b) => b.addEventListener("click", () => {
+        syncGalleryFromDom();
+        const i = Number(b.getAttribute("data-galp-up"));
+        if (i > 0) [cmsConfig.gallery.items[i - 1], cmsConfig.gallery.items[i]] = [cmsConfig.gallery.items[i], cmsConfig.gallery.items[i - 1]];
+        renderGalleryEditor();
+      }));
+      pWrap.querySelectorAll("[data-galp-dn]").forEach((b) => b.addEventListener("click", () => {
+        syncGalleryFromDom();
+        const i = Number(b.getAttribute("data-galp-dn"));
+        if (i < cmsConfig.gallery.items.length - 1) [cmsConfig.gallery.items[i + 1], cmsConfig.gallery.items[i]] = [cmsConfig.gallery.items[i], cmsConfig.gallery.items[i + 1]];
+        renderGalleryEditor();
+      }));
+      pWrap.querySelectorAll("[data-galp-del]").forEach((b) => b.addEventListener("click", () => {
+        syncGalleryFromDom();
+        cmsConfig.gallery.items.splice(Number(b.getAttribute("data-galp-del")), 1);
+        renderGalleryEditor();
+      }));
+      pWrap.querySelectorAll("[data-galp-upload]").forEach((inp) => inp.addEventListener("change", async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        showToast("UPLOADING PHOTO...");
+        const url = await uploadGalleryPhotoFile(file);
+        if (url) {
+          const card = inp.closest("[data-galp-idx]");
+          const targetInp = card?.querySelector('[data-k="imageUrl"]');
+          if (targetInp) targetInp.value = url;
+          showToast("PHOTO READY (CLICK PUBLISH GALLERY)");
+        }
+      }));
+    }
+
+    const vWrap = document.getElementById("cms-gallery-videos-list");
+    if (vWrap) {
+      const vids = Array.isArray(cmsConfig.gallery.videos) ? cmsConfig.gallery.videos : [];
+      vWrap.innerHTML = vids
+        .map(
+          (v, i) => `
+            <div class="cms-item-card" data-galv-idx="${i}">
+              <div class="cms-item-bar">
+                <strong>VIDEO REEL ${i + 1} · ${escapeHtml(v.title || "Reel")}</strong>
+                <button type="button" class="mini-btn" data-galv-del="${i}">Delete</button>
+              </div>
+              <div class="cms-grid-2">
+                <div class="cms-field"><label>Title</label><input type="text" data-k="title" value="${escapeHtml(v.title)}" /></div>
+                <div class="cms-field"><label>Category</label><select data-k="category"><option value="Videos" ${v.category === "Videos" ? "selected" : ""}>Videos</option>${GALLERY_CAT_OPTS.map((c) => `<option value="${escapeHtml(c)}" ${v.category === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select></div>
+                <div class="cms-field"><label>Video URL (MP4/WebM/YouTube/"demo")</label><input type="text" data-k="videoUrl" value="${escapeHtml(v.videoUrl || "demo")}" /></div>
+                <div class="cms-field"><label>Upload Video File (MP4/WebM · Max 50MB)</label><input type="file" accept="video/mp4,video/webm" data-galv-upload="${i}" /></div>
+                <div class="cms-field"><label>Duration Label (e.g. 00:45)</label><input type="text" data-k="durationLabel" value="${escapeHtml(v.durationLabel || "00:30")}" /></div>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+
+      vWrap.querySelectorAll("[data-galv-del]").forEach((b) => b.addEventListener("click", () => {
+        syncGalleryFromDom();
+        cmsConfig.gallery.videos.splice(Number(b.getAttribute("data-galv-del")), 1);
+        renderGalleryEditor();
+      }));
+
+      vWrap.querySelectorAll("[data-galv-upload]").forEach((inp) => inp.addEventListener("change", async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        showToast("UPLOADING VIDEO REEL...");
+        const url = await uploadGalleryVideoFile(file);
+        if (url) {
+          const card = inp.closest("[data-galv-idx]");
+          const targetInp = card?.querySelector('[data-k="videoUrl"]');
+          if (targetInp) targetInp.value = url;
+          showToast("VIDEO READY (CLICK PUBLISH GALLERY)");
+        }
+      }));
+    }
   }
 
-  function syncSponsorsFromDom() {
-    if (!Array.isArray(cmsConfig.sponsors)) cmsConfig.sponsors = [];
-    document.querySelectorAll("#cms-sponsors-list [data-spo-idx]").forEach((card, idx) => {
-      const s = cmsConfig.sponsors[idx];
-      if (!s) return;
-      card.querySelectorAll("[data-spo-k]").forEach((el) => {
-        s[el.getAttribute("data-spo-k")] = el.value.trim();
-      });
+  function syncGalleryFromDom() {
+    if (!cmsConfig.gallery) cmsConfig.gallery = {};
+    cmsConfig.gallery.heading = (document.getElementById("gal-cfg-heading")?.value || "").trim();
+    cmsConfig.gallery.subtext = (document.getElementById("gal-cfg-subtext")?.value || "").trim();
+
+    const items = [];
+    document.querySelectorAll("#cms-gallery-photos-list [data-galp-idx]").forEach((card, i) => {
+      const prev = (cmsConfig.gallery.items && cmsConfig.gallery.items[i]) || {};
+      const obj = Object.assign({ id: prev.id || `gal-${Date.now()}-${i}`, illustration: prev.illustration || "chip" }, {});
+      card.querySelectorAll("[data-k]").forEach((el) => { obj[el.getAttribute("data-k")] = el.value.trim(); });
+      items.push(obj);
     });
+    cmsConfig.gallery.items = items;
+
+    const videos = [];
+    document.querySelectorAll("#cms-gallery-videos-list [data-galv-idx]").forEach((card, i) => {
+      const prev = (cmsConfig.gallery.videos && cmsConfig.gallery.videos[i]) || {};
+      const obj = Object.assign({ id: prev.id || `vid-${Date.now()}-${i}`, durationSeconds: prev.durationSeconds || 30 }, {});
+      card.querySelectorAll("[data-k]").forEach((el) => { obj[el.getAttribute("data-k")] = el.value.trim(); });
+      videos.push(obj);
+    });
+    cmsConfig.gallery.videos = videos;
+  }
+
+  function renderContactCfgEditor() {
+    const c = cmsConfig.contact || {};
+    const setV = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ""; };
+    setV("ct-heading", c.heading);
+    setV("ct-subtext", c.subtext);
+    setV("ct-address", c.address);
+    setV("ct-mapembed", c.mapEmbedUrl);
+
+    const wrap = document.getElementById("cms-contact-desks-list");
+    if (wrap) {
+      const desks = Array.isArray(c.desks) ? c.desks : [];
+      wrap.innerHTML = desks
+        .map(
+          (d, i) => `
+            <div class="cms-item-card" data-desk-idx="${i}">
+              <div class="cms-item-bar"><strong>DESK ${i + 1}: ${escapeHtml(d.deskTitle)}</strong></div>
+              <div class="cms-grid-2">
+                <div class="cms-field"><label>Desk Title</label><input type="text" data-k="deskTitle" value="${escapeHtml(d.deskTitle)}" /></div>
+                <div class="cms-field"><label>Contact Person Name</label><input type="text" data-k="name" value="${escapeHtml(d.name)}" /></div>
+                <div class="cms-field"><label>Designation</label><input type="text" data-k="designation" value="${escapeHtml(d.designation)}" /></div>
+                <div class="cms-field"><label>Email</label><input type="email" data-k="email" value="${escapeHtml(d.email)}" /></div>
+                <div class="cms-field"><label>Phone</label><input type="text" data-k="phone" value="${escapeHtml(d.phone)}" /></div>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+    }
+  }
+
+  function syncContactCfgFromDom() {
+    if (!cmsConfig.contact) cmsConfig.contact = {};
+    cmsConfig.contact.heading = (document.getElementById("ct-heading")?.value || "").trim();
+    cmsConfig.contact.subtext = (document.getElementById("ct-subtext")?.value || "").trim();
+    cmsConfig.contact.address = (document.getElementById("ct-address")?.value || "").trim();
+    cmsConfig.contact.mapEmbedUrl = (document.getElementById("ct-mapembed")?.value || "").trim();
+
+    const desks = [];
+    document.querySelectorAll("#cms-contact-desks-list [data-desk-idx]").forEach((card) => {
+      const obj = {};
+      card.querySelectorAll("[data-k]").forEach((el) => { obj[el.getAttribute("data-k")] = el.value.trim(); });
+      desks.push(obj);
+    });
+    cmsConfig.contact.desks = desks;
   }
 
   /* --------------------------------------------------------------------------
@@ -548,8 +831,13 @@
       if (!data.ok || !data.links) return;
       const setV = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ""; };
       setV("link-email", data.links.contactEmail);
-      setV("link-linkedin", data.links.linkedin);
       setV("link-instagram", data.links.instagram);
+      setV("link-linkedin", data.links.linkedin);
+      setV("link-youtube", data.links.youtube);
+      setV("link-facebook", data.links.facebook);
+      setV("link-college", data.links.collegeWebsite);
+      setV("link-regurl", data.links.registrationUrl);
+      setV("link-maps", data.links.googleMaps);
       setV("link-github", data.links.github);
       setV("link-x", data.links.x);
     } catch (_) {}
@@ -614,9 +902,11 @@
 
     document.getElementById("btn-refresh")?.addEventListener("click", () => {
       fetchEnrollments();
+      fetchEnquiries();
       fetchCmsConfig();
       fetchLinks();
     });
+    document.getElementById("btn-refresh-enquiries")?.addEventListener("click", fetchEnquiries);
     document.getElementById("btn-export-csv")?.addEventListener("click", exportCsv);
     document.getElementById("btn-logout")?.addEventListener("click", async () => {
       try {
@@ -648,7 +938,23 @@
       cmsConfig.about.heading = getV("cfg-aboutHeading");
       cmsConfig.hero.description = getV("cfg-heroDescription");
       cmsConfig.about.lead = getV("cfg-aboutLead");
-      cmsConfig.footer.shortDescription = getV("cfg-footerDesc");
+      if (!cmsConfig.infoStrip) cmsConfig.infoStrip = {};
+      cmsConfig.infoStrip.statusLabel = getV("cfg-stripStatus");
+      cmsConfig.infoStrip.categoryLabel = getV("cfg-stripCategory");
+      if (!cmsConfig.navigation) cmsConfig.navigation = {};
+      cmsConfig.navigation.homeLabel = getV("cfg-navHome") || "Home";
+      cmsConfig.navigation.galleryLabel = getV("cfg-navGallery") || "Gallery";
+      cmsConfig.navigation.contactLabel = getV("cfg-navContact") || "Contact";
+      cmsConfig.navigation.registerLabel = getV("cfg-navRegister") || "Register Now";
+      if (!cmsConfig.banner) cmsConfig.banner = {};
+      cmsConfig.banner.heading = getV("cfg-bannerHeading");
+      cmsConfig.banner.description = getV("cfg-bannerDesc");
+
+      document.querySelectorAll("#cms-signal-nodes-list [data-sig-idx]").forEach((card, i) => {
+        const n = cmsConfig.signal?.nodes?.[i];
+        if (!n) return;
+        card.querySelectorAll("[data-k]").forEach((el) => { n[el.getAttribute("data-k")] = el.value.trim(); });
+      });
 
       document.querySelectorAll("#cms-intro-cards-list [data-intro-idx]").forEach((card, i) => {
         const c = cmsConfig.intro.cards[i];
@@ -749,20 +1055,112 @@
       renderVideoEditor();
     });
 
+    document.getElementById("btn-clear-video")?.addEventListener("click", async () => {
+      syncVideoFromDom();
+      cmsConfig.video.videoUrl = "";
+      renderVideoEditor();
+      await saveCmsConfig("FEATURED VIDEO CLEARED");
+    });
+
     document.getElementById("btn-save-video")?.addEventListener("click", () => {
       syncVideoFromDom();
       saveCmsConfig("VIDEO & TIMESTAMPS PUBLISHED");
     });
 
-    // Sponsors add & save
-    document.getElementById("btn-add-sponsor")?.addEventListener("click", () => {
-      syncSponsorsFromDom();
-      cmsConfig.sponsors.push({ name: "NEW PARTNER", tier: "GOLD SPONSOR" });
-      renderSponsorsEditor();
+    // Gallery Photos & Videos manager (+ Auto-Publish Multi-File Quick Uploaders)
+    document.getElementById("gal-quick-photo-upload")?.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      syncGalleryFromDom();
+      showToast(`UPLOADING ${files.length} PHOTO${files.length > 1 ? "S" : ""}...`);
+      let added = 0;
+      for (const file of files) {
+        const url = await uploadGalleryPhotoFile(file);
+        if (url) {
+          const cleanName = (file.name || "Uploaded Photo").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+          cmsConfig.gallery.items.unshift({
+            id: `gal-${Date.now()}-${added}`,
+            title: cleanName || "Symposium Photo",
+            caption: "",
+            category: "Campus Moments",
+            date: "2026",
+            imageUrl: url,
+            layout: "standard",
+            illustration: "chip",
+          });
+          added += 1;
+        }
+      }
+      e.target.value = "";
+      if (added) {
+        renderGalleryEditor();
+        await saveCmsConfig(`${added} PHOTO${added > 1 ? "S" : ""} UPLOADED & PUBLISHED`);
+      }
     });
-    document.getElementById("btn-save-sponsors")?.addEventListener("click", () => {
-      syncSponsorsFromDom();
-      saveCmsConfig("SPONSORS PUBLISHED");
+
+    document.getElementById("gal-quick-video-upload")?.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      syncGalleryFromDom();
+      showToast(`UPLOADING ${files.length} VIDEO${files.length > 1 ? "S" : ""}...`);
+      let added = 0;
+      for (const file of files) {
+        const url = await uploadGalleryVideoFile(file);
+        if (url) {
+          const cleanName = (file.name || "Uploaded Reel").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+          cmsConfig.gallery.videos.unshift({
+            id: `vid-${Date.now()}-${added}`,
+            title: cleanName || "Symposium Reel",
+            category: "Videos",
+            videoUrl: url,
+            durationLabel: "LIVE REEL",
+            durationSeconds: 30,
+          });
+          added += 1;
+        }
+      }
+      e.target.value = "";
+      if (added) {
+        renderGalleryEditor();
+        await saveCmsConfig(`${added} VIDEO${added > 1 ? "S" : ""} UPLOADED & PUBLISHED`);
+      }
+    });
+
+    document.getElementById("btn-add-gal-photo")?.addEventListener("click", () => {
+      syncGalleryFromDom();
+      cmsConfig.gallery.items.unshift({
+        id: `gal-${Date.now()}`,
+        title: "New Archive Frame",
+        caption: "",
+        category: "Campus Moments",
+        date: "2026",
+        imageUrl: "",
+        layout: "standard",
+        illustration: "chip",
+      });
+      renderGalleryEditor();
+    });
+    document.getElementById("btn-add-gal-video")?.addEventListener("click", () => {
+      syncGalleryFromDom();
+      cmsConfig.gallery.videos.push({
+        id: `vid-${Date.now()}`,
+        title: "New Video Reel",
+        category: "Videos",
+        videoUrl: "",
+        durationLabel: "00:30",
+        durationSeconds: 30,
+      });
+      renderGalleryEditor();
+    });
+    document.getElementById("btn-save-gallery")?.addEventListener("click", () => {
+      syncGalleryFromDom();
+      saveCmsConfig("GALLERY & VIDEOS PUBLISHED");
+    });
+
+    // Contact Desks & Map save
+    document.getElementById("btn-save-contact-cfg")?.addEventListener("click", () => {
+      syncContactCfgFromDom();
+      saveCmsConfig("CONTACT DESKS & LOCATION PUBLISHED");
     });
 
     // Contact & Social Links save
@@ -773,8 +1171,13 @@
       const fd = new FormData(linksForm);
       const payload = {
         contactEmail: (fd.get("contactEmail") || "").toString().trim(),
-        linkedin: (fd.get("linkedin") || "").toString().trim(),
         instagram: (fd.get("instagram") || "").toString().trim(),
+        linkedin: (fd.get("linkedin") || "").toString().trim(),
+        youtube: (fd.get("youtube") || "").toString().trim(),
+        facebook: (fd.get("facebook") || "").toString().trim(),
+        collegeWebsite: (fd.get("collegeWebsite") || "").toString().trim(),
+        registrationUrl: (fd.get("registrationUrl") || "").toString().trim(),
+        googleMaps: (fd.get("googleMaps") || "").toString().trim(),
         github: (fd.get("github") || "").toString().trim(),
         x: (fd.get("x") || "").toString().trim(),
       };

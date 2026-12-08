@@ -5,8 +5,12 @@ links.json.tmp.*
 site-config.json
 site-config.json.tmp.*
 videos/
+media/
+enquiries.json
+enquiries.json.tmp.*
 .pass-secret
 .admin-passcode
 .env
 .env.*
 .DS_Store
+api/2

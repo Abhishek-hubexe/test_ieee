@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { qrTokenPngBuffer } from "../lib/qr-png.js";
 
 /**
  * ============================================================================
@@ -9,7 +10,7 @@ import crypto from "node:crypto";
 const PASS_TTL_SECONDS = 10 * 24 * 60 * 60;
 const SESSION_TTL_SECONDS = 3600;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
-const MAX_CONFIG_BODY_BYTES = 128 * 1024;
+const MAX_CONFIG_BODY_BYTES = 1024 * 1024;
 const MAX_STORED_ENROLLMENTS = 5000;
 const RATE_BUCKET_MAX_KEYS = 2000;
 
@@ -41,10 +42,15 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const DEFAULT_LINKS = {
   contactEmail: "contact@vulcan26.org",
-  linkedin: "https://linkedin.com",
-  instagram: "https://instagram.com",
-  github: "https://github.com",
-  x: "https://x.com",
+  instagram: "",
+  linkedin: "",
+  youtube: "",
+  facebook: "",
+  collegeWebsite: "",
+  registrationUrl: "",
+  googleMaps: "",
+  github: "",
+  x: "",
 };
 
 const RATE_BUCKETS = new Map();
@@ -151,7 +157,7 @@ function baseHeaders(request, isCorsOrigin = true) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "X-Permitted-Cross-Domain-Policies": "none",
   });
@@ -182,7 +188,7 @@ function sanitizeText(val, maxLen = 120) {
 function sanitizeConfigNode(node, depth = 0) {
   if (depth > 6) return null;
   if (Array.isArray(node)) {
-    return node.slice(0, 40).map((item) => sanitizeConfigNode(item, depth + 1));
+    return node.slice(0, 60).map((item) => sanitizeConfigNode(item, depth + 1));
   }
   if (node && typeof node === "object") {
     const out = {};
@@ -193,7 +199,11 @@ function sanitizeConfigNode(node, depth = 0) {
     return out;
   }
   if (typeof node === "string") {
-    return node.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").slice(0, 1200);
+    const cleaned = node.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(cleaned)) {
+      return cleaned.slice(0, 220000);
+    }
+    return cleaned.slice(0, 1800);
   }
   if (typeof node === "number" || typeof node === "boolean" || node === null) {
     return node;
@@ -203,13 +213,95 @@ function sanitizeConfigNode(node, depth = 0) {
 
 function validHttpUrl(val) {
   if (!val) return true;
-  if (val.length > 300) return false;
+  if (val.length > 600) return false;
   try {
     const u = new URL(val);
     return (u.protocol === "http:" || u.protocol === "https:") && Boolean(u.hostname);
   } catch {
     return false;
   }
+}
+
+async function deliverContactEmail(toEmail, enquiry) {
+  const subject = `[VULCAN '26 Enquiry] ${enquiry.subject} — ${enquiry.fullName}`;
+  const textBody = [
+    "New Contact Enquiry Received",
+    "----------------------------",
+    `Name: ${enquiry.fullName}`,
+    `Email: ${enquiry.email}`,
+    `Phone: ${enquiry.phone}`,
+    `College / Organisation: ${enquiry.organisation}`,
+    `Subject: ${enquiry.subject}`,
+    `Submitted At: ${enquiry.createdAt}`,
+    "",
+    "Message:",
+    enquiry.message,
+  ].join("\n");
+
+  const resendKey = (process.env.RESEND_API_KEY || "").trim();
+  if (resendKey) {
+    const fromAddr = (process.env.CONTACT_FROM_EMAIL || "VULCAN Symposium <onboarding@resend.dev>").trim();
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
+      body: JSON.stringify({ from: fromAddr, to: [toEmail], reply_to: enquiry.email, subject, text: textBody }),
+    });
+    if (r.ok) return { delivered: true, provider: "resend" };
+    return { delivered: false, provider: "resend", error: `Email service rejected request (HTTP ${r.status}).` };
+  }
+
+  const brevoKey = (process.env.BREVO_API_KEY || "").trim();
+  if (brevoKey) {
+    const fromAddr = await brevoSenderEmail(brevoKey, toEmail);
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "api-key": brevoKey },
+      body: JSON.stringify({
+        sender: { name: "VULCAN Event Desk", email: fromAddr },
+        to: [{ email: toEmail }],
+        replyTo: { email: enquiry.email, name: enquiry.fullName },
+        subject,
+        textContent: textBody,
+      }),
+    });
+    if (r.ok) return { delivered: true, provider: "brevo" };
+    return { delivered: false, provider: "brevo", error: await brevoErrorReason(r) };
+  }
+
+  const sendgridKey = (process.env.SENDGRID_API_KEY || "").trim();
+  if (sendgridKey) {
+    const fromAddr = (process.env.CONTACT_FROM_EMAIL || toEmail).trim();
+    const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sendgridKey}` },
+      body: JSON.stringify({
+        personalizations: [{ to: [{ email: toEmail }] }],
+        from: { email: fromAddr, name: "VULCAN Event Desk" },
+        reply_to: { email: enquiry.email, name: enquiry.fullName },
+        subject,
+        content: [{ type: "text/plain", value: textBody }],
+      }),
+    });
+    if (r.ok) return { delivered: true, provider: "sendgrid" };
+    return { delivered: false, provider: "sendgrid", error: `Email service rejected request (HTTP ${r.status}).` };
+  }
+
+  const webhookUrl = (process.env.CONTACT_WEBHOOK_URL || "").trim();
+  if (webhookUrl) {
+    const r = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to: toEmail, subject, enquiry }),
+    });
+    if (r.ok) return { delivered: true, provider: "webhook" };
+    return { delivered: false, provider: "webhook", error: `Notification webhook rejected request (HTTP ${r.status}).` };
+  }
+
+  return {
+    delivered: false,
+    provider: null,
+    error: "Email delivery service is not configured. Set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or CONTACT_WEBHOOK_URL in Vercel Environment Variables.",
+  };
 }
 
 async function parseStrictJson(request, allowedKeys, maxBytes = MAX_JSON_BODY_BYTES) {
@@ -364,6 +456,228 @@ function signSessionToken(csrf, expUnix, secret) {
   })).toString("base64url");
   const sig = crypto.createHmac("sha256", secret).update(`ADMIN_SESS|${payload}`).digest("base64url");
   return `${payload}.${sig}`;
+}
+
+function validSignedQrToken(tokenStr, secret) {
+  const parts = String(tokenStr || "").trim().split("|");
+  if (parts.length !== 4 || parts[0] !== "VULCAN26" || !/^VL26-\d{4,6}$/.test(parts[1])) return false;
+  const expUnix = Number.parseInt(parts[2], 10);
+  if (!Number.isFinite(expUnix) || expUnix < Math.floor(Date.now() / 1000)) return false;
+  const expectedSig = computePassHmac(parts[1], expUnix, secret);
+  return constantTimeEqual(parts[3], expectedSig);
+}
+
+function escapeHtmlEmail(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const BREVO_SENDER_CACHE = { keyHash: "", email: "", expiresAt: 0 };
+
+async function brevoSenderEmail(brevoKey, fallbackEmail) {
+  const explicit = (process.env.CONTACT_FROM_EMAIL || "").trim();
+  if (explicit) return explicit;
+  const keyHash = crypto.createHash("sha256").update(brevoKey).digest("hex");
+  const now = Date.now();
+  if (BREVO_SENDER_CACHE.keyHash === keyHash && BREVO_SENDER_CACHE.expiresAt > now && BREVO_SENDER_CACHE.email) {
+    return BREVO_SENDER_CACHE.email;
+  }
+  try {
+    const r = await fetch("https://api.brevo.com/v3/senders", {
+      method: "GET",
+      headers: { Accept: "application/json", "api-key": brevoKey },
+    });
+    if (r.ok) {
+      const data = await r.json().catch(() => ({}));
+      const senders = Array.isArray(data?.senders) ? data.senders : [];
+      const active =
+        senders.find((s) => s && s.active && String(s.email || "").trim()) ||
+        senders.find((s) => s && String(s.email || "").trim());
+      if (active?.email) {
+        const resolved = String(active.email).trim();
+        BREVO_SENDER_CACHE.keyHash = keyHash;
+        BREVO_SENDER_CACHE.email = resolved;
+        BREVO_SENDER_CACHE.expiresAt = now + 600_000;
+        return resolved;
+      }
+    }
+  } catch {}
+  return fallbackEmail;
+}
+
+async function brevoErrorReason(res) {
+  try {
+    const data = await res.json();
+    if (data && typeof data.message === "string" && data.message.trim()) {
+      return `Brevo HTTP ${res.status}: ${data.message.trim()}`;
+    }
+  } catch {}
+  return `Brevo service returned HTTP ${res.status}.`;
+}
+
+function buildPassQrText(record) {
+  const code = String(record.enrollmentId || "");
+  const expStr = new Date(record.expiresAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return [
+    "VULCAN26 PASS",
+    `ID: ${code}`,
+    `NAME: ${String(record.fullName || "").slice(0, 34)}`,
+    `EVENT: ${String(record.eventTitle || "").slice(0, 28)}`,
+    `TEAM: ${String(record.teamName || "").slice(0, 24)} (${record.teamMembers || "1"})`,
+    `VALID: ${expStr}`,
+    `VERIFY: ${record.qrToken || ""}`,
+  ].join("\n");
+}
+
+async function deliverPassEmail(record, cfg = {}) {
+  const toEmail = String(record.email || "").trim();
+  if (!toEmail) return { sent: false, provider: "", reason: "Missing participant email" };
+
+  const eventName = String(cfg?.site?.eventName || "VULCAN '26").trim() || "VULCAN '26";
+  const venue = String(cfg?.site?.location || "Main Auditorium").trim() || "Main Auditorium";
+  const dates = String(cfg?.site?.datesLabel || "DEC 11–12, 2026").trim() || "DEC 11–12, 2026";
+  const code = String(record.enrollmentId || "");
+  const qrToken = String(record.qrToken || "");
+  const issuedStr = new Date(record.submittedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  const expiresStr = new Date(record.expiresAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  const others = Array.isArray(record.otherMembers) ? record.otherMembers : [];
+
+  const qrPassPayload = buildPassQrText(record);
+  const qrPngBuf = qrTokenPngBuffer(qrPassPayload, 360);
+  const qrB64 = qrPngBuf.toString("base64");
+  const filename = `VULCAN26-PASS-${code}.png`;
+  const subject = `[CLASSIFIED] ${eventName} Pass ${code} — ${record.eventTitle}`;
+
+  const membersTxt = others.map((m, i) => `  M${i + 2}: ${m.fullName} | ${m.department} (${m.year}) | ${m.phone}`).join("\n");
+  const bodyText = [
+    `CLASSIFIED // ${eventName} ARENA ENTRY PASS`,
+    "------------------------------------------------------------",
+    `PASS ID   : ${code}`,
+    `NAME      : ${record.fullName}`,
+    `EVENT     : ${record.eventTitle}`,
+    `TEAM      : ${record.teamName} (${record.teamMembers} Member(s))`,
+    `DEPT/YEAR : ${record.department} · ${record.year}`,
+    `VENUE     : ${venue} (${dates})`,
+    `VALIDITY  : ${issuedStr} -> ${expiresStr} (10 DAYS)`,
+    membersTxt ? `MEMBERS:\n${membersTxt}` : null,
+    "",
+    "Present the attached QR Pass at the venue gate.",
+  ].filter(Boolean).join("\n");
+
+  const membersHtml = others.length
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;border:1px solid #080808;background:#ffffff;">${others
+        .map((m, i) => `<tr><td style="padding:5px 8px;border-bottom:1px solid #ddd;font-family:monospace;font-size:11px;color:#555;">M${i + 2}</td><td style="padding:5px 8px;border-bottom:1px solid #ddd;font-size:12px;">${escapeHtmlEmail(m.fullName)} · ${escapeHtmlEmail(m.department)} (${escapeHtmlEmail(m.year)})</td></tr>`)
+        .join("")}</table>`
+    : "";
+
+  const htmlBody = `
+    <div style="font-family:'Courier New',Courier,monospace;max-width:560px;margin:0 auto;background:#F2F0E9;color:#080808;border:2px solid #080808;">
+      <div style="background:#080808;color:#F2F0E9;padding:16px 20px;border-bottom:4px solid #8F1717;">
+        <div style="font-size:10px;letter-spacing:3px;color:#8F1717;font-weight:bold;">CLASSIFIED // ${escapeHtmlEmail(eventName)} CLEARANCE</div>
+        <div style="margin-top:4px;font-size:24px;font-weight:bold;letter-spacing:2px;">PASS ${escapeHtmlEmail(code)}</div>
+      </div>
+      <div style="padding:18px 20px;">
+        <div style="text-align:center;background:#ffffff;border:2px solid #080808;padding:16px;margin-bottom:16px;">
+          <img src="cid:vulcan-qr" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />
+          <div style="margin-top:10px;font-size:11px;letter-spacing:2px;color:#080808;font-weight:bold;">GATE SCAN QR · VALID 10 DAYS</div>
+        </div>
+        <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #080808;background:#ffffff;font-size:12px;">
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;width:34%;">PARTICIPANT</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;"><strong>${escapeHtmlEmail(record.fullName)}</strong></td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">EVENT</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;"><strong>${escapeHtmlEmail(record.eventTitle)}</strong></td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">TEAM</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">${escapeHtmlEmail(record.teamName)} (${escapeHtmlEmail(record.teamMembers)})</td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">DEPT / YEAR</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">${escapeHtmlEmail(record.department)} · ${escapeHtmlEmail(record.year)}</td></tr>
+          <tr><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;color:#555;">VENUE</td><td style="padding:7px 10px;border-bottom:1px solid #e5e2d9;">${escapeHtmlEmail(venue)} · ${escapeHtmlEmail(dates)}</td></tr>
+          <tr><td style="padding:7px 10px;color:#555;">EXPIRES</td><td style="padding:7px 10px;color:#8F1717;font-weight:bold;">${escapeHtmlEmail(expiresStr)} (10 DAYS)</td></tr>
+        </table>
+        ${membersHtml}
+      </div>
+    </div>`;
+
+  try {
+    const resendKey = (process.env.RESEND_API_KEY || "").trim();
+    if (resendKey) {
+      const fromAddr = (process.env.CONTACT_FROM_EMAIL || `${eventName} <onboarding@resend.dev>`).trim();
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
+        body: JSON.stringify({
+          from: fromAddr,
+          to: [toEmail],
+          subject,
+          text: bodyText,
+          html: htmlBody,
+          attachments: [{ filename, content: qrB64, content_id: "vulcan-qr" }],
+        }),
+      });
+      if (r.ok) return { sent: true, provider: "resend", reason: "" };
+      return { sent: false, provider: "resend", reason: `Email service returned HTTP ${r.status}.` };
+    }
+
+    const brevoKey = (process.env.BREVO_API_KEY || "").trim();
+    if (brevoKey) {
+      const fallbackFrom = (cfg?.contact?.receivingEmail || "contact@vulcan26.org").trim();
+      const fromAddr = await brevoSenderEmail(brevoKey, fallbackFrom);
+      const pubOrigin = (process.env.PUBLIC_ORIGIN || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "")).trim();
+      const qrBlock = pubOrigin.startsWith("https://")
+        ? `<img src="${escapeHtmlEmail(`${pubOrigin.replace(/\/+$/, "")}/api/pass-qr?token=${encodeURIComponent(qrToken)}`)}" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />`
+        : `<img src="cid:${escapeHtmlEmail(filename)}" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />`;
+      const brevoHtml = htmlBody.replace(
+        '<img src="cid:vulcan-qr" alt="10-Day Arena QR Pass" width="280" height="280" style="display:block;margin:0 auto;max-width:100%;height:auto;" />',
+        qrBlock
+      );
+      const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "api-key": brevoKey },
+        body: JSON.stringify({
+          sender: { name: eventName, email: fromAddr },
+          to: [{ email: toEmail, name: record.fullName }],
+          subject,
+          textContent: bodyText,
+          htmlContent: brevoHtml,
+          attachment: [{ name: filename, content: qrB64 }],
+        }),
+      });
+      if (r.ok) return { sent: true, provider: "brevo", reason: "" };
+      return { sent: false, provider: "brevo", reason: await brevoErrorReason(r) };
+    }
+
+    const sendgridKey = (process.env.SENDGRID_API_KEY || "").trim();
+    if (sendgridKey) {
+      const fromAddr = (process.env.CONTACT_FROM_EMAIL || cfg?.contact?.receivingEmail || "contact@vulcan26.org").trim();
+      const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sendgridKey}` },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: toEmail, name: record.fullName }] }],
+          from: { email: fromAddr, name: eventName },
+          subject,
+          content: [{ type: "text/plain", value: bodyText }, { type: "text/html", value: htmlBody }],
+          attachments: [{ filename, type: "image/png", content: qrB64, disposition: "inline", content_id: "vulcan-qr" }],
+        }),
+      });
+      if (r.ok) return { sent: true, provider: "sendgrid", reason: "" };
+      return { sent: false, provider: "sendgrid", reason: `Email service returned HTTP ${r.status}.` };
+    }
+
+    const webhookUrl = (process.env.PASS_EMAIL_WEBHOOK_URL || process.env.CONTACT_WEBHOOK_URL || "").trim();
+    if (webhookUrl) {
+      const r = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "arena_pass", to: toEmail, subject, record, qrPngBase64: qrB64 }),
+      });
+      if (r.ok) return { sent: true, provider: "webhook", reason: "" };
+      return { sent: false, provider: "webhook", reason: `Webhook returned HTTP ${r.status}.` };
+    }
+
+    return { sent: false, provider: "", reason: "Set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or PASS_EMAIL_WEBHOOK_URL in Vercel env to auto-email QR passes." };
+  } catch (err) {
+    logEvent("error", "pass_email_failed", { error: err?.name || "Error" });
+    return { sent: false, provider: "", reason: "Failed to dispatch pass email." };
+  }
 }
 
 function verifySessionCookie(request, requireCsrf = false) {
@@ -522,7 +836,8 @@ async function handleRequest(request) {
       const body = parsed.body;
 
       const fullName = sanitizeText(body.fullName, 100);
-      const email = sanitizeText(body.email, 120);
+      const emailRaw = sanitizeText(body.email, 120);
+      const email = emailRaw ? emailRaw.toLowerCase() : null;
       const phone = sanitizeText(body.phone, 24);
       const department = sanitizeText(body.department, 100);
       const year = sanitizeText(body.year, 30);
@@ -587,42 +902,99 @@ async function handleRequest(request) {
         return jsonResponse(request, 400, { ok: false, error: `Invalid or incomplete fields: ${errors.join(", ")}` });
       }
 
-      const code = `VL26-${String(crypto.randomInt(1000, 10000))}`;
       const nowMs = Date.now();
       const expMs = nowMs + PASS_TTL_SECONDS * 1000;
-      const qrToken = buildQrToken(code, Math.floor(expMs / 1000), signingSecret);
+      let record = null;
+      let saved = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const candidateCode =
+          attempt < 6
+            ? `VL26-${String(crypto.randomInt(1000, 10000))}`
+            : `VL26-${String(crypto.randomInt(100000, 1000000))}`;
+        const dup = await supabaseRequest(
+          "GET",
+          `/rest/v1/enrollments?enrollment_id=eq.${encodeURIComponent(candidateCode)}&select=enrollment_id&limit=1`
+        );
+        if (Array.isArray(dup) && dup.length > 0) continue;
 
-      const record = {
-        enrollmentId: code,
-        fullName,
-        email,
-        phone,
-        college,
-        department,
-        year,
-        eventId,
-        eventTitle: eventMap[eventId],
-        teamName,
-        teamMembers: String(teamCount),
-        otherMembers,
-        status: "Enrolled",
-        submittedAt: new Date(nowMs).toISOString(),
-        expiresAt: new Date(expMs).toISOString(),
-        qrToken,
-      };
-
-      const saved = await supabaseRequest(
-        "POST",
-        "/rest/v1/enrollments",
-        enrollmentToRow(record),
-        "return=minimal"
-      );
-      if (saved === null) {
+        const qrToken = buildQrToken(candidateCode, Math.floor(expMs / 1000), signingSecret);
+        record = {
+          enrollmentId: candidateCode,
+          fullName,
+          email,
+          phone,
+          college,
+          department,
+          year,
+          eventId,
+          eventTitle: eventMap[eventId],
+          teamName,
+          teamMembers: String(teamCount),
+          otherMembers,
+          status: "Enrolled",
+          submittedAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(expMs).toISOString(),
+          qrToken,
+        };
+        saved = await supabaseRequest(
+          "POST",
+          "/rest/v1/enrollments",
+          enrollmentToRow(record),
+          "return=minimal"
+        );
+        if (saved !== null) break;
+      }
+      if (saved === null || !record) {
         return jsonResponse(request, 503, { ok: false, error: "Database temporarily unavailable" });
       }
 
-      logEvent("info", "student_enrolled", { enrollment_id: code, event_id: eventId });
-      return jsonResponse(request, 201, { ok: true, enrollment: record });
+      const code = record.enrollmentId;
+
+      const cfgSnapshot = (await readSetting("site_config")) || {};
+      const passEmail = await deliverPassEmail(record, cfgSnapshot);
+      logEvent("info", "student_enrolled", { enrollment_id: code, event_id: eventId, pass_email_sent: passEmail.sent });
+      return jsonResponse(request, 201, { ok: true, enrollment: record, passEmail });
+    }
+
+    // 2b. Signed 10-Day QR Code PNG Endpoint
+    if (route === "/api/pass-qr") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return jsonResponse(request, 405, { ok: false, error: "Method not allowed" });
+      }
+      if (rateLimited(`pass_qr:${ip}`, 60, 60)) {
+        return jsonResponse(request, 429, { ok: false, error: "Too many QR image requests." });
+      }
+      const { signingSecret } = getSecrets();
+      const tok = url.searchParams.get("token") || "";
+      if (!signingSecret || !validSignedQrToken(tok, signingSecret)) {
+        return new Response("Invalid or expired pass token", {
+          status: 403,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+          },
+        });
+      }
+      let qrPayload = tok;
+      const pm = tok.match(/^VULCAN26\|(VL26-\d{4,6})\|/);
+      if (pm) {
+        const rows = await supabaseRequest("GET", `/rest/v1/enrollments?enrollment_id=eq.${encodeURIComponent(pm[1])}&select=*&limit=1`);
+        if (Array.isArray(rows) && rows[0]) {
+          qrPayload = buildPassQrText(rowToEnrollment(rows[0]));
+        }
+      }
+      const pngBuf = qrTokenPngBuffer(qrPayload, 360);
+      return new Response(request.method === "HEAD" ? null : pngBuf, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+        },
+      });
     }
 
     // 3. Admin Authentication
@@ -703,7 +1075,7 @@ async function handleRequest(request) {
         if (parsed.error) return jsonResponse(request, parsed.status, { ok: false, error: parsed.error });
         const id = sanitizeText(parsed.body.enrollmentId, 20);
         const status = sanitizeText(parsed.body.status, 24);
-        if (!id || !/^VL26-\d{4}$/.test(id) || !status || !STATUS_ALLOWLIST.includes(status)) {
+        if (!id || !/^VL26-\d{4,6}$/.test(id) || !status || !STATUS_ALLOWLIST.includes(status)) {
           return jsonResponse(request, 400, { ok: false, error: "Invalid enrollmentId or status" });
         }
 
@@ -722,7 +1094,7 @@ async function handleRequest(request) {
       if (request.method === "DELETE") {
         if (!verifySessionCookie(request, true)) return jsonResponse(request, 401, { ok: false, error: "Unauthorized" });
         const id = sanitizeText(url.searchParams.get("id") || "", 20);
-        if (!id || !/^VL26-\d{4}$/.test(id)) {
+        if (!id || !/^VL26-\d{4,6}$/.test(id)) {
           return jsonResponse(request, 400, { ok: false, error: "Invalid enrollment id" });
         }
         const deleted = await supabaseRequest(
@@ -751,12 +1123,12 @@ async function handleRequest(request) {
       const parsed = await parseStrictJson(request, ["qrData", "autoCheckIn"]);
       if (parsed.error) return jsonResponse(request, parsed.status, { ok: false, error: parsed.error });
 
-      const qrRaw = sanitizeText(parsed.body.qrData, 220);
+      const qrRaw = sanitizeText(parsed.body.qrData, 360);
       const autoCheckIn = parsed.body.autoCheckIn !== false;
       if (!qrRaw) return jsonResponse(request, 400, { ok: false, verdict: "invalid", error: "QR payload is empty." });
 
       let targetId = null;
-      const m = qrRaw.match(/^VULCAN26\|(VL26-\d{4})\|(\d{9,12})\|([a-f0-9]{24})$/i);
+      const m = qrRaw.match(/VULCAN26\|(VL26-\d{4,6})\|(\d{9,12})\|([a-f0-9]{24})/i);
       if (m) {
         targetId = m[1].toUpperCase();
         const tokenExp = parseInt(m[2], 10);
@@ -768,7 +1140,7 @@ async function handleRequest(request) {
           return jsonResponse(request, 403, { ok: false, verdict: "expired", error: "TICKET EXPIRED — 10-day validity window has ended." });
         }
       } else {
-        const mId = qrRaw.toUpperCase().match(/^(VL26-\d{4})$/);
+        const mId = qrRaw.toUpperCase().match(/(VL26-\d{4,6})/);
         if (!mId) return jsonResponse(request, 400, { ok: false, verdict: "invalid", error: "Unrecognized QR format." });
         targetId = mId[1];
       }
@@ -830,7 +1202,7 @@ async function handleRequest(request) {
               updated.contactEmail = cleanEmail;
             }
           }
-          for (const k of ["linkedin", "instagram", "github", "x"]) {
+          for (const k of ["instagram", "linkedin", "youtube", "facebook", "collegeWebsite", "registrationUrl", "googleMaps", "github", "x"]) {
             const raw = parsed.body[k] ?? "";
             if (typeof raw !== "string") {
               errs.push(k);
@@ -869,7 +1241,11 @@ async function handleRequest(request) {
           if (!verifySessionCookie(request, true)) return jsonResponse(request, 401, { ok: false, error: "Unauthorized" });
           const parsed = await parseStrictJson(
             request,
-            ["site", "intro", "hero", "about", "events", "schedule", "speakers", "sponsors", "video", "footer"],
+            [
+              "site", "navigation", "intro", "hero", "infoStrip", "about", "whyParticipate",
+              "events", "schedule", "people", "speakers", "sponsors", "banner",
+              "gallery", "video", "contact", "signal", "footer",
+            ],
             MAX_CONFIG_BODY_BYTES
           );
           if (parsed.error) return jsonResponse(request, parsed.status, { ok: false, error: parsed.error });
@@ -887,13 +1263,128 @@ async function handleRequest(request) {
       return jsonResponse(request, 200, { ok: true, config: cfg });
     }
 
-    // 8. Admin Video Upload Notice on Serverless
+    // 8. Admin Video / Image Upload Notice on Serverless
     if (route === "/api/admin/upload-video") {
       if (request.method !== "POST") return jsonResponse(request, 405, { ok: false, error: "Method not allowed" });
       if (!verifySessionCookie(request, true)) return jsonResponse(request, 401, { ok: false, error: "Unauthorized" });
       return jsonResponse(request, 400, {
         ok: false,
-        error: "Direct disk upload is disabled in Vercel serverless hosting. Paste a YouTube, Vimeo, or hosted MP4/WebM URL into Active Video URL and click Publish Video.",
+        error: "Direct disk upload is disabled in Vercel serverless hosting. Paste a YouTube, Vimeo, or hosted MP4/WebM URL into Active Video URL and click Publish.",
+      });
+    }
+
+    if (route === "/api/admin/upload-image") {
+      if (request.method !== "POST") return jsonResponse(request, 405, { ok: false, error: "Method not allowed" });
+      if (!verifySessionCookie(request, true)) return jsonResponse(request, 401, { ok: false, error: "Unauthorized" });
+      return jsonResponse(request, 400, {
+        ok: false,
+        error: "Serverless image upload fallback active — browser will automatically optimize and embed gallery images or accept hosted HTTPS URLs.",
+      });
+    }
+
+    // 9. Public Contact Form (Real Delivery + Validation + Duplicate/Spam Guard)
+    if (route === "/api/contact") {
+      if (request.method !== "POST") return jsonResponse(request, 405, { ok: false, error: "Method not allowed" });
+      if (rateLimited(`contact:${ip}`, 6, 600)) {
+        return jsonResponse(request, 429, { ok: false, error: "Too many contact requests. Please wait before trying again." });
+      }
+      const parsed = await parseStrictJson(
+        request,
+        ["fullName", "email", "phone", "organisation", "subject", "message", "website"],
+        MAX_JSON_BODY_BYTES
+      );
+      if (parsed.error) return jsonResponse(request, parsed.status, { ok: false, error: parsed.error });
+      if (String(parsed.body.website || "").trim()) {
+        return jsonResponse(request, 400, { ok: false, error: "Submission rejected." });
+      }
+
+      const fullName = sanitizeText(parsed.body.fullName, 100);
+      const email = sanitizeText(parsed.body.email, 120)?.toLowerCase() || null;
+      const phone = sanitizeText(parsed.body.phone, 28);
+      const organisation = sanitizeText(parsed.body.organisation, 140);
+      const subject = sanitizeText(parsed.body.subject, 160);
+      const message = typeof parsed.body.message === "string"
+        ? parsed.body.message.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").trim()
+        : "";
+
+      const errs = [];
+      if (!fullName) errs.push("Full name is required");
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errs.push("Valid email address is required");
+      if (!phone || phone.replace(/\D/g, "").length < 7 || phone.replace(/\D/g, "").length > 16) {
+        errs.push("Valid phone number (7–16 digits) is required");
+      }
+      if (!organisation) errs.push("College / Organisation is required");
+      if (!subject) errs.push("Subject is required");
+      if (message.length < 10 || message.length > 2000) errs.push("Message must be between 10 and 2000 characters");
+      if (errs.length) return jsonResponse(request, 400, { ok: false, error: errs.join(" · ") });
+
+      const fp = crypto.createHash("sha256").update(`${email}|${subject.toLowerCase()}|${message.toLowerCase()}`).digest("hex");
+      const storedEnquiries = await readSetting("contact_enquiries");
+      const existing = Array.isArray(storedEnquiries?.items) ? storedEnquiries.items : [];
+      const cutoff = Date.now() - 600_000;
+      const duplicate = existing.some((item) => item?.fingerprint === fp && Date.parse(item?.createdAt || 0) >= cutoff);
+      if (duplicate) {
+        return jsonResponse(request, 409, {
+          ok: false,
+          error: "This exact enquiry was already submitted recently. Please wait before resending.",
+        });
+      }
+
+      const [cfg, links] = await Promise.all([readSetting("site_config"), readSetting("links")]);
+      const toEmail =
+        (process.env.CONTACT_TO_EMAIL || "").trim() ||
+        String(cfg?.contact?.receivingEmail || "").trim() ||
+        String(links?.contactEmail || "").trim() ||
+        "contact@vulcan26.org";
+
+      const enquiry = {
+        id: `ENQ-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+        fullName,
+        email,
+        phone,
+        organisation,
+        subject,
+        message,
+        toEmail,
+        fingerprint: fp,
+        deliveryStatus: "pending",
+        provider: "",
+        createdAt: new Date().toISOString(),
+      };
+
+      const delivery = await deliverContactEmail(toEmail, enquiry);
+      enquiry.deliveryStatus = delivery.delivered ? "delivered" : "failed";
+      enquiry.provider = delivery.provider || "";
+      if (delivery.error) enquiry.deliveryError = delivery.error;
+
+      await writeSetting("contact_enquiries", { items: [enquiry, ...existing].slice(0, 500) });
+
+      if (!delivery.delivered) {
+        return jsonResponse(request, 503, {
+          ok: false,
+          delivered: false,
+          referenceId: enquiry.id,
+          error: delivery.error || "Unable to deliver email right now.",
+        });
+      }
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        delivered: true,
+        provider: delivery.provider,
+        referenceId: enquiry.id,
+        message: `Your enquiry was delivered to our team (${enquiry.id}).`,
+      });
+    }
+
+    // 10. Protected Admin Enquiries List
+    if (route === "/api/admin/enquiries") {
+      if (request.method !== "GET") return jsonResponse(request, 405, { ok: false, error: "Method not allowed" });
+      if (!verifySessionCookie(request, false)) return jsonResponse(request, 401, { ok: false, error: "Unauthorized" });
+      const storedEnquiries = await readSetting("contact_enquiries");
+      return jsonResponse(request, 200, {
+        ok: true,
+        enquiries: Array.isArray(storedEnquiries?.items) ? storedEnquiries.items : [],
       });
     }
 

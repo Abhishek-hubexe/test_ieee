@@ -1,7 +1,7 @@
 /**
  * ============================================================================
  * ZERO-DEPENDENCY ISO/IEC 18004 QR CODE GENERATOR (Byte Mode, Level M)
- * Supports Versions 1–6 (up to 106 UTF-8 bytes) with full Reed-Solomon EC,
+ * Supports Versions 1–10 (up to 213 UTF-8 bytes) with full Reed-Solomon EC,
  * alignment patterns, 8-mask penalty evaluation, and Canvas rendering.
  * ============================================================================
  */
@@ -59,16 +59,29 @@
     return buf.slice(dataBytes.length);
   }
 
-  // ISO/IEC 18004 Table for Error Correction Level M (00) Versions 1..6
+  // ISO/IEC 18004 Table for Error Correction Level M (00) Versions 1..10
   const VERSION_SPECS = [
     null,
-    { size: 21, dataTotal: 16, blocks: 1, blockData: 16, blockEc: 10, align: [] },
-    { size: 25, dataTotal: 28, blocks: 1, blockData: 28, blockEc: 16, align: [6, 18] },
-    { size: 29, dataTotal: 44, blocks: 1, blockData: 44, blockEc: 26, align: [6, 22] },
-    { size: 33, dataTotal: 64, blocks: 2, blockData: 32, blockEc: 18, align: [6, 26] },
-    { size: 37, dataTotal: 86, blocks: 2, blockData: 43, blockEc: 24, align: [6, 30] },
-    { size: 41, dataTotal: 108, blocks: 4, blockData: 27, blockEc: 16, align: [6, 34] },
+    { ver: 1, size: 21, dataTotal: 16, g1Blocks: 1, g1Data: 16, g2Blocks: 0, g2Data: 0, blockEc: 10, align: [] },
+    { ver: 2, size: 25, dataTotal: 28, g1Blocks: 1, g1Data: 28, g2Blocks: 0, g2Data: 0, blockEc: 16, align: [6, 18] },
+    { ver: 3, size: 29, dataTotal: 44, g1Blocks: 1, g1Data: 44, g2Blocks: 0, g2Data: 0, blockEc: 26, align: [6, 22] },
+    { ver: 4, size: 33, dataTotal: 64, g1Blocks: 2, g1Data: 32, g2Blocks: 0, g2Data: 0, blockEc: 18, align: [6, 26] },
+    { ver: 5, size: 37, dataTotal: 86, g1Blocks: 2, g1Data: 43, g2Blocks: 0, g2Data: 0, blockEc: 24, align: [6, 30] },
+    { ver: 6, size: 41, dataTotal: 108, g1Blocks: 4, g1Data: 27, g2Blocks: 0, g2Data: 0, blockEc: 16, align: [6, 34] },
+    { ver: 7, size: 45, dataTotal: 124, g1Blocks: 4, g1Data: 31, g2Blocks: 0, g2Data: 0, blockEc: 18, align: [6, 22, 38] },
+    { ver: 8, size: 49, dataTotal: 154, g1Blocks: 2, g1Data: 38, g2Blocks: 2, g2Data: 39, blockEc: 22, align: [6, 24, 42] },
+    { ver: 9, size: 53, dataTotal: 182, g1Blocks: 3, g1Data: 36, g2Blocks: 2, g2Data: 37, blockEc: 22, align: [6, 26, 46] },
+    { ver: 10, size: 57, dataTotal: 216, g1Blocks: 4, g1Data: 43, g2Blocks: 1, g2Data: 44, blockEc: 26, align: [6, 28, 50] },
   ];
+
+  function computeVersionBits(ver) {
+    let d = ver << 12;
+    const poly = 0x1f25;
+    for (let i = 17; i >= 12; i -= 1) {
+      if ((d >> i) & 1) d ^= poly << (i - 12);
+    }
+    return (ver << 12) | d;
+  }
 
   // Compute exact ISO/IEC 18004 15-bit format word for EC Level M (00) and Mask 0..7
   function computeFormatBitsM(maskId) {
@@ -98,9 +111,9 @@
       for (let i = len - 1; i >= 0; i -= 1) bits.push((val >> i) & 1);
     };
 
-    // Byte mode indicator (0100) + 8-bit character count (Versions 1..9)
+    const lenBits = spec.ver >= 10 ? 16 : 8;
     pushBits(0b0100, 4);
-    pushBits(bytes.length, 8);
+    pushBits(bytes.length, lenBits);
     bytes.forEach((b) => pushBits(b, 8));
 
     const maxBits = spec.dataTotal * 8;
@@ -128,19 +141,28 @@
     const dataBlocks = [];
     const ecBlocks = [];
     let offset = 0;
-    for (let b = 0; b < spec.blocks; b += 1) {
-      const blk = codewords.slice(offset, offset + spec.blockData);
-      offset += spec.blockData;
+    for (let b = 0; b < spec.g1Blocks; b += 1) {
+      const blk = codewords.slice(offset, offset + spec.g1Data);
+      offset += spec.g1Data;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsComputeEC(blk, spec.blockEc));
+    }
+    for (let b = 0; b < spec.g2Blocks; b += 1) {
+      const blk = codewords.slice(offset, offset + spec.g2Data);
+      offset += spec.g2Data;
       dataBlocks.push(blk);
       ecBlocks.push(rsComputeEC(blk, spec.blockEc));
     }
 
     const result = [];
-    for (let i = 0; i < spec.blockData; i += 1) {
-      for (let b = 0; b < spec.blocks; b += 1) result.push(dataBlocks[b][i]);
+    for (let i = 0; i < spec.g1Data; i += 1) {
+      for (let b = 0; b < dataBlocks.length; b += 1) result.push(dataBlocks[b][i]);
+    }
+    if (spec.g2Blocks > 0) {
+      for (let b = spec.g1Blocks; b < dataBlocks.length; b += 1) result.push(dataBlocks[b][spec.g1Data]);
     }
     for (let i = 0; i < spec.blockEc; i += 1) {
-      for (let b = 0; b < spec.blocks; b += 1) result.push(ecBlocks[b][i]);
+      for (let b = 0; b < ecBlocks.length; b += 1) result.push(ecBlocks[b][i]);
     }
     return result;
   }
@@ -175,20 +197,20 @@
   }
 
   function buildQrMatrix(text) {
-    const bytes = toUtf8Bytes(text);
+    const rawBytes = toUtf8Bytes(text);
     let version = -1;
     for (let v = 1; v < VERSION_SPECS.length; v += 1) {
-      // 4 mode bits + 8 count bits + 4 terminator bits = 2 overhead bytes
-      if (bytes.length + 2 <= VERSION_SPECS[v].dataTotal) {
+      const oh = VERSION_SPECS[v].ver >= 10 ? 3 : 2;
+      if (rawBytes.length + oh <= VERSION_SPECS[v].dataTotal) {
         version = v;
         break;
       }
     }
-    if (version === -1) {
-      throw new Error("QR payload exceeds Version 6 capacity");
-    }
+    if (version === -1) version = 10;
 
     const spec = VERSION_SPECS[version];
+    const oh = spec.ver >= 10 ? 3 : 2;
+    const bytes = rawBytes.slice(0, spec.dataTotal - oh);
     const size = spec.size;
     const dataCw = encodeDataBits(bytes, spec);
     const finalCw = interleaveBlocks(dataCw, spec);
@@ -227,6 +249,16 @@
     for (let i = size - 8; i < size; i += 1) {
       if (isFunc[8][i] === 0) isFunc[8][i] = 1;
       if (isFunc[i][8] === 0) isFunc[i][8] = 1;
+    }
+    if (spec.ver >= 7) {
+      const vbits = computeVersionBits(spec.ver);
+      for (let i = 0; i < 18; i += 1) {
+        const bit = (vbits >> i) & 1;
+        const a = Math.floor(i / 3);
+        const b = size - 11 + (i % 3);
+        base[a][b] = bit; isFunc[a][b] = 1;
+        base[b][a] = bit; isFunc[b][a] = 1;
+      }
     }
 
     // Place data bits in zig-zag columns

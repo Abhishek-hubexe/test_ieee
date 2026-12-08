@@ -9,10 +9,15 @@ links.json.tmp.*
 site-config.json
 site-config.json.tmp.*
 server.rb
+lib/qr_png.rb
 videos/
+media/
+enquiries.json
+enquiries.json.tmp.*
 1
 design
 introx
 sec
+api/2
 .git
 .DS_Store
